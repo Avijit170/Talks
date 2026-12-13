@@ -107,19 +107,29 @@ class SocketServer:
         return True
 
     def _http_health_check(self, connection, request):
-        """Responds to plain HTTP health checks (e.g. Render /health) without upgrading to WebSocket."""
+        """Serves the Web Chat UI on '/' and JSON health check on '/health' for non-WebSocket HTTP requests."""
         from websockets.datastructures import Headers
         from websockets.http11 import Response
 
         upgrade_hdr = request.headers.get("Upgrade", "")
-        if upgrade_hdr.lower() != "websocket":
+        if upgrade_hdr.lower() == "websocket":
+            return None
+
+        if request.path == "/health":
             return Response(
                 200,
                 "OK",
                 Headers({"Content-Type": "application/json", "Connection": "close"}),
                 b'{"status":"ok","service":"talks"}\n',
             )
-        return None
+
+        from server.web_ui import WEB_HTML
+        return Response(
+            200,
+            "OK",
+            Headers({"Content-Type": "text/html; charset=utf-8", "Connection": "close"}),
+            WEB_HTML.encode("utf-8"),
+        )
 
     def _ws_handler(self, ws):
         client_address = ws.remote_address or ("ws", id(ws))
