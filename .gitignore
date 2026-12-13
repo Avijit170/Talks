@@ -1,0 +1,12 @@
+tests/
+.venv/
+.venv-mac/
+chat_room.db
+chat_room.db-shm
+chat_room.db-wal
+server_storage/
+server_uploads/
+temp_uploads/
+__pycache__/
+logs/
+.DS_Store
