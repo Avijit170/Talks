@@ -117,7 +117,7 @@ class LoginWidget(QWidget):
         # The Compact Card widget
         self.card = QFrame(self)
         self.card.setObjectName("cardFrame")
-        self.card.setFixedSize(380, 520)
+        self.card.setFixedSize(380, 580)
         
         card_layout = QVBoxLayout(self.card)
         card_layout.setContentsMargins(30, 35, 30, 35)
@@ -144,7 +144,40 @@ class LoginWidget(QWidget):
         self.status_layout.addWidget(self.status_text)
         
         card_layout.addLayout(self.status_layout)
-        card_layout.addSpacing(10)
+        card_layout.addSpacing(6)
+
+        # Server URL Input Section
+        server_lbl = QLabel("Server Address", self)
+        server_lbl.setObjectName("fieldLabel")
+        card_layout.addWidget(server_lbl)
+
+        server_row = QHBoxLayout()
+        server_row.setSpacing(8)
+        self.server_input = QLineEdit(self)
+        self.server_input.setPlaceholderText("wss://your-app.onrender.com or 127.0.0.1:8081")
+        self.server_input.setText(getattr(self.client, "target_display", "127.0.0.1:8081"))
+        self.server_input.returnPressed.connect(self._handle_server_change)
+        server_row.addWidget(self.server_input)
+
+        self.connect_btn = QPushButton("Connect", self)
+        self.connect_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.connect_btn.setStyleSheet("""
+            QPushButton {
+                background-color: rgba(99, 102, 241, 0.25);
+                border: 1px solid rgba(99, 102, 241, 0.5);
+                border-radius: 10px;
+                padding: 10px 12px;
+                color: #c7d2fe;
+                font-size: 12px;
+                font-weight: 600;
+            }
+            QPushButton:hover {
+                background-color: rgba(99, 102, 241, 0.4);
+            }
+        """)
+        self.connect_btn.clicked.connect(self._handle_server_change)
+        server_row.addWidget(self.connect_btn)
+        card_layout.addLayout(server_row)
 
         # Username Input Section
         user_lbl = QLabel("Your Username", self)
@@ -207,10 +240,25 @@ class LoginWidget(QWidget):
             self.action_btn.setText("Sign in")
             self.toggle_link_btn.setText("Don't have an account? Create one")
 
+    def _handle_server_change(self):
+        target = self.server_input.text().strip()
+        if not target:
+            self.error_label.setText("Server address cannot be empty.")
+            return
+        self.error_label.setText("")
+        self.status_dot.setStyleSheet("border-radius: 4px; background-color: #e5c07b;")
+        self.status_text.setText("Connecting...")
+        self.client.configure_target(target)
+
     def _update_connection_status(self):
         if self.client.connected:
             self.status_dot.setStyleSheet("border-radius: 4px; background-color: #98c379;")
-            self.status_text.setText("Connected (Secure TLS)")
+            if getattr(self.client, "mode", "tcp") == "websocket":
+                ws_url = getattr(self.client, "ws_url", "") or ""
+                proto_label = "Secure WSS" if ws_url.lower().startswith("wss://") else "WebSocket"
+                self.status_text.setText(f"Connected ({proto_label})")
+            else:
+                self.status_text.setText("Connected (Secure TLS)")
         else:
             self.status_dot.setStyleSheet("border-radius: 4px; background-color: #e06c75;")
             self.status_text.setText("Disconnected (Reconnecting...)")

@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: talks-server
+    runtime: python
+    buildCommand: pip install -r requirements-server.txt
+    startCommand: python -m server.main
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: SERVER_MODE
+        value: websocket
+      - key: DB_PATH
+        value: chat_room.db

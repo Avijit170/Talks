@@ -4,15 +4,57 @@ import threading
 import queue
 import time
 import logging
-from common.protocol import Packet, send_framed_packet, receive_framed_packet
+from common.protocol import Packet, WebSocketPacketTransport, send_framed_packet, receive_framed_packet
 
 logger = logging.getLogger("client")
 
+
+def parse_server_target(target, default_host="127.0.0.1", default_port=8081):
+    """
+    Normalizes a server target string into either WebSocket mode or TLS TCP mode.
+    Examples:
+      - 'wss://talks.onrender.com' -> ('websocket', 'wss://talks.onrender.com', None, None)
+      - 'https://talks.onrender.com' -> ('websocket', 'wss://talks.onrender.com', None, None)
+      - 'talks.onrender.com' -> ('websocket', 'wss://talks.onrender.com', None, None)
+      - 'ws://127.0.0.1:8081' -> ('websocket', 'ws://127.0.0.1:8081', None, None)
+      - '127.0.0.1:8081' -> ('tcp', None, '127.0.0.1', 8081)
+    """
+    raw = (target or "").strip()
+    if not raw:
+        return ("tcp", None, default_host, default_port)
+
+    lower = raw.lower()
+    if lower.startswith("wss://") or lower.startswith("ws://"):
+        return ("websocket", raw, None, None)
+    if lower.startswith("https://"):
+        return ("websocket", "wss://" + raw[8:], None, None)
+    if lower.startswith("http://"):
+        return ("websocket", "ws://" + raw[7:], None, None)
+    if ".onrender.com" in lower:
+        return ("websocket", "wss://" + raw.lstrip("/"), None, None)
+
+    if ":" in raw:
+        host_part, port_part = raw.rsplit(":", 1)
+        try:
+            return ("tcp", None, host_part.strip() or default_host, int(port_part.strip()))
+        except ValueError:
+            pass
+    return ("tcp", None, raw, default_port)
+
+
 class SocketClient:
-    def __init__(self, host="127.0.0.1", port=8080, reconnect_delay=5):
+    def __init__(self, host="127.0.0.1", port=8080, reconnect_delay=5, server_url=None):
+        self.reconnect_delay = reconnect_delay
+        self.mode = "tcp"
+        self.ws_url = None
         self.host = host
         self.port = port
-        self.reconnect_delay = reconnect_delay
+        self.target_display = f"{host}:{port}"
+
+        if server_url:
+            self._apply_target(server_url)
+        else:
+            self._apply_target(f"{host}:{port}")
         
         self.sock = None
         self.running = False
@@ -39,10 +81,36 @@ class SocketClient:
         )
         connection_thread.start()
 
+    def _apply_target(self, target):
+        mode, ws_url, host, port = parse_server_target(target)
+        self.mode = mode
+        self.ws_url = ws_url
+        self.host = host
+        self.port = port
+        self.target_display = ws_url if mode == "websocket" else f"{host}:{port}"
+
+    def configure_target(self, target):
+        """Updates the target server address and triggers an immediate reconnect."""
+        with self.lock:
+            self._apply_target(target)
+            self.connected = False
+            if self.sock:
+                if hasattr(self.sock, "shutdown"):
+                    try:
+                        self.sock.shutdown(socket.SHUT_RDWR)
+                    except Exception:
+                        pass
+                try:
+                    self.sock.close()
+                except Exception:
+                    pass
+                self.sock = None
+        logger.info(f"Reconfigured server target to: {self.target_display}")
+
     def _connection_manager(self):
         while self.running:
             if not self.connected:
-                logger.info(f"Attempting to connect to server at {self.host}:{self.port}...")
+                logger.info(f"Attempting to connect to server at {self.target_display}...")
                 if self._attempt_connect():
                     self.connected = True
                     logger.info("Successfully connected to server.")
@@ -55,6 +123,17 @@ class SocketClient:
 
     def _attempt_connect(self):
         with self.lock:
+            if self.mode == "websocket":
+                try:
+                    from websockets.sync.client import connect as ws_connect
+                    ws = ws_connect(self.ws_url, max_size=50 * 1024 * 1024, open_timeout=10)
+                    self.sock = WebSocketPacketTransport(ws)
+                    return True
+                except Exception as e:
+                    logger.debug(f"WebSocket connection attempt error: {e}")
+                    self.sock = None
+                    return False
+
             raw_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             try:
                 raw_sock.connect((self.host, self.port))
@@ -166,10 +245,11 @@ class SocketClient:
         
         with self.lock:
             if self.sock:
-                try:
-                    self.sock.shutdown(socket.SHUT_RDWR)
-                except Exception:
-                    pass
+                if hasattr(self.sock, "shutdown"):
+                    try:
+                        self.sock.shutdown(socket.SHUT_RDWR)
+                    except Exception:
+                        pass
                 try:
                     self.sock.close()
                 except Exception:

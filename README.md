@@ -366,3 +366,31 @@ sudo systemctl start secure-chat.service
 1. **End-to-End Encryption (E2EE)**: Implement client-side cryptographic message encryption (e.g. Signal Double Ratchet algorithm), using server TLS purely as transport envelope routing.
 2. **Horizontal Clustering**: Implement Redis message brokers to sync states across distributed servers.
 3. **WebRTC Integration**: Integrate voice and video conferencing capabilities directly into the PySide6 client GUI.
+
+---
+
+## 11. Deploying to Render
+
+The server supports **WebSocket mode** (`SERVER_MODE=websocket`), which works behind Render's TLS-terminating reverse proxy and exposes an HTTP health check at `/` and `/health`.
+
+### Option A: Render Blueprint (`render.yaml`)
+1. Push this repository to GitHub.
+2. In the [Render Dashboard](https://dashboard.render.com/), click **New + -> Blueprint** and select this repository.
+3. Render automatically reads `render.yaml`, installs `requirements-server.txt`, and starts `python -m server.main` on `$PORT`.
+
+### Option B: Manual Web Service
+- **Environment**: `Python 3`
+- **Build Command**: `pip install -r requirements-server.txt`
+- **Start Command**: `python -m server.main`
+- **Health Check Path**: `/health`
+- **Environment Variables**:
+  - `SERVER_MODE=websocket`
+  - `DB_PATH=chat_room.db` (or `/var/data/chat_room.db` if using a Render Persistent Disk)
+
+### Connecting the Client to Render
+Once Render gives you a URL like `https://talks-server.onrender.com`:
+- **GUI Client**: Launch `python client/gui/app.py`, enter `wss://talks-server.onrender.com` (or `talks-server.onrender.com`) in the **Server Address** box, and click **Connect**.
+- **CLI Client**:
+  ```bash
+  python client/main.py --server wss://talks-server.onrender.com
+  ```

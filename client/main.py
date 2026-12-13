@@ -332,10 +332,19 @@ def file_uploader_worker(client, filepath):
 # ================= CLIENT APP LOOP =================
 
 def main():
-    setup_logger("client")
-    logger.info("Initializing TCP Socket Client with FTProto Support...")
+    import argparse
+    parser = argparse.ArgumentParser(description="Talks CLI Client")
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("TALKS_SERVER_URL", "127.0.0.1:8081"),
+        help="Server address (e.g. wss://your-app.onrender.com or 127.0.0.1:8081)",
+    )
+    args = parser.parse_args()
 
-    client = SocketClient(host="127.0.0.1", port=8081)
+    setup_logger("client")
+    logger.info("Initializing Socket Client with FTProto Support...")
+
+    client = SocketClient(server_url=args.server)
     client.start()
 
     # Start queue printer thread

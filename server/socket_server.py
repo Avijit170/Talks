@@ -6,18 +6,20 @@ import time
 import os
 import base64
 import hashlib
-from common.protocol import Packet, receive_framed_packet, send_framed_packet
+from common.protocol import Packet, WebSocketPacketTransport, receive_framed_packet, send_framed_packet
 from server.db_manager import DatabaseManager, DatabaseError
 from server.auth import register_user, login_user
 
 logger = logging.getLogger("server")
 
 class SocketServer:
-    def __init__(self, host="0.0.0.0", port=8080):
+    def __init__(self, host="0.0.0.0", port=8080, mode="tcp", db_path=None):
         self.host = host
         self.port = port
+        self.mode = mode
         self.server_socket = None
-        self.clients = {}  # client_address -> client_socket
+        self.ws_server = None
+        self.clients = {}  # client_address -> client_socket or WebSocketPacketTransport
         self.sessions = {}  
         self.client_rooms = {}  # client_address -> set(room_name)
         
@@ -35,7 +37,11 @@ class SocketServer:
         self.presence_thread = None
         
         # SQLite Database Manager
-        self.db_manager = DatabaseManager("chat_room.db")
+        resolved_db_path = db_path or os.environ.get("DB_PATH", "chat_room.db")
+        db_dir = os.path.dirname(resolved_db_path)
+        if db_dir:
+            os.makedirs(db_dir, exist_ok=True)
+        self.db_manager = DatabaseManager(resolved_db_path)
         self._ensure_default_room()
 
     def _ensure_default_room(self):
@@ -47,7 +53,10 @@ class SocketServer:
             logger.error(f"Error ensuring default room: {e}")
 
     def start(self):
-        """Initializes TLS context, binds the socket, and begins listening for client connections."""
+        """Starts the server in either WebSocket mode (for Render/cloud) or TLS TCP mode."""
+        if self.mode == "websocket":
+            return self._start_websocket_server()
+
         # 1. Check for SSL Certificates
         if not os.path.exists(self.cert_file) or not os.path.exists(self.key_file):
             logger.critical("\n" + "="*80 + "\n"
@@ -95,6 +104,61 @@ class SocketServer:
         )
         self.presence_thread.start()
         
+        return True
+
+    def _http_health_check(self, connection, request):
+        """Responds to plain HTTP health checks (e.g. Render /health) without upgrading to WebSocket."""
+        from websockets.datastructures import Headers
+        from websockets.http11 import Response
+
+        upgrade_hdr = request.headers.get("Upgrade", "")
+        if upgrade_hdr.lower() != "websocket":
+            return Response(
+                200,
+                "OK",
+                Headers({"Content-Type": "application/json", "Connection": "close"}),
+                b'{"status":"ok","service":"talks"}\n',
+            )
+        return None
+
+    def _ws_handler(self, ws):
+        client_address = ws.remote_address or ("ws", id(ws))
+        transport = WebSocketPacketTransport(ws)
+        with self.lock:
+            self.clients[client_address] = transport
+        logger.info(f"Accepted WebSocket connection from client: {client_address}")
+        self._handle_client(transport, client_address)
+
+    def _start_websocket_server(self):
+        from websockets.sync.server import serve
+
+        try:
+            self.ws_server = serve(
+                self._ws_handler,
+                self.host,
+                self.port,
+                max_size=50 * 1024 * 1024,
+                process_request=self._http_health_check,
+            )
+            self.running = True
+            logger.info(f"WebSocket Server bound and listening on {self.host}:{self.port}")
+        except Exception as e:
+            logger.error(f"Failed to bind WebSocket server: {e}")
+            return False
+
+        self.accept_thread = threading.Thread(
+            target=self.ws_server.serve_forever,
+            name="WebSocketAcceptorThread",
+            daemon=True,
+        )
+        self.accept_thread.start()
+
+        self.presence_thread = threading.Thread(
+            target=self._presence_monitor_loop,
+            name="PresenceMonitor",
+            daemon=True,
+        )
+        self.presence_thread.start()
         return True
 
     def _accept_loop(self):
@@ -1208,8 +1272,13 @@ class SocketServer:
             logger.info(f"Socket connection closed and cleaned up for {client_address}")
 
     def stop(self):
-        logger.info("Stopping TCP Socket Server...")
+        logger.info("Stopping Socket Server...")
         self.running = False
+        if self.ws_server:
+            try:
+                self.ws_server.shutdown()
+            except Exception as e:
+                logger.error(f"Error shutting down WebSocket server: {e}")
         if self.server_socket:
             try:
                 self.server_socket.close()
@@ -1218,4 +1287,4 @@ class SocketServer:
         active_addresses = list(self.clients.keys())
         for address in active_addresses:
             self._disconnect_client(address)
-        logger.info("TCP Socket Server stopped successfully.")
+        logger.info("Socket Server stopped successfully.")

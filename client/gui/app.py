@@ -15,8 +15,8 @@ class MainAppWindow(QMainWindow):
         self.client = client
         
         self.setWindowTitle("Secure TCP Chat Room - TLS Encryption")
-        self.resize(450, 650)
-        self.setMinimumSize(400, 550)
+        self.resize(460, 700)
+        self.setMinimumSize(420, 640)
         
         self.center_window()
         
@@ -118,10 +118,19 @@ class MainAppWindow(QMainWindow):
             self.chat_widget = None
 
 def main():
-    client = SocketClient(host="127.0.0.1", port=8081)
+    import argparse
+    parser = argparse.ArgumentParser(description="Talks Desktop Client")
+    parser.add_argument(
+        "--server",
+        default=os.environ.get("TALKS_SERVER_URL", "127.0.0.1:8081"),
+        help="Server address (e.g. wss://your-app.onrender.com or 127.0.0.1:8081)",
+    )
+    args, qt_args = parser.parse_known_args()
+
+    client = SocketClient(server_url=args.server)
     client.start()
     
-    app = QApplication(sys.argv)
+    app = QApplication([sys.argv[0]] + qt_args)
     app.setStyle("Fusion")
     
     window = MainAppWindow(client)

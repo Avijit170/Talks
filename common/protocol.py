@@ -1,5 +1,6 @@
 import json
 import struct
+import threading
 import time
 
 class Packet:
@@ -76,11 +77,46 @@ class Packet:
 # Header: 4-byte big-endian unsigned integer (uint32) representing payload length.
 # Payload: JSON bytes of the serialized Packet.
 
+class WebSocketPacketTransport:
+    """Thread-safe Packet transport adapter over a synchronous WebSocket connection."""
+
+    def __init__(self, ws):
+        self.ws = ws
+        self._send_lock = threading.Lock()
+
+    def send_packet(self, packet):
+        payload = packet.to_json()
+        with self._send_lock:
+            self.ws.send(payload)
+
+    def receive_packet(self):
+        try:
+            data = self.ws.recv()
+        except Exception:
+            return None
+
+        if data is None:
+            return None
+        if isinstance(data, bytes):
+            data = data.decode("utf-8")
+        return Packet.from_json(data)
+
+    def close(self):
+        try:
+            self.ws.close()
+        except Exception:
+            pass
+
+
 def send_framed_packet(sock, packet):
     """
     Serializes a Packet object, prefixes it with a 4-byte length header,
-    and sends it completely over a TCP socket.
+    and sends it completely over a TCP socket (or delegates to a transport adapter).
     """
+    if hasattr(sock, "send_packet"):
+        sock.send_packet(packet)
+        return
+
     payload_bytes = packet.to_bytes()
     length_header = struct.pack('>I', len(payload_bytes))
     sock.sendall(length_header + payload_bytes)
@@ -88,11 +124,15 @@ def send_framed_packet(sock, packet):
 def receive_framed_packet(sock):
     """
     Reads a 4-byte length prefix from a TCP socket, reads that exact number
-    of payload bytes, and deserializes them back into a Packet object.
+    of payload bytes, and deserializes them back into a Packet object
+    (or delegates to a transport adapter).
     
     Returns:
         Packet: The received Packet object, or None if connection is closed/aborted.
     """
+    if hasattr(sock, "receive_packet"):
+        return sock.receive_packet()
+
     # Read length header
     header = _recv_all(sock, 4)
     if not header:
