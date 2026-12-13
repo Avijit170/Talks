@@ -6,6 +6,8 @@ import time
 import os
 import base64
 import hashlib
+import secrets
+import string
 from common.protocol import Packet, WebSocketPacketTransport, receive_framed_packet, send_framed_packet
 from server.db_manager import DatabaseManager, DatabaseError
 from server.auth import register_user, login_user
@@ -43,6 +45,28 @@ class SocketServer:
             os.makedirs(db_dir, exist_ok=True)
         self.db_manager = DatabaseManager(resolved_db_path)
         self._ensure_default_room()
+
+    def _generate_invite_code(self, length=8):
+        alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+        return "".join(secrets.choice(alphabet) for _ in range(length))
+
+    def _ensure_room_invite_code(self, room_name, force_regenerate=False):
+        row = self.db_manager.fetch_one("SELECT id, invite_code FROM rooms WHERE name = ?;", (room_name,))
+        if not row:
+            return None
+        if row["invite_code"] and not force_regenerate:
+            return row["invite_code"]
+        for _ in range(10):
+            code = self._generate_invite_code()
+            try:
+                self.db_manager.execute(
+                    "UPDATE rooms SET invite_code = ? WHERE id = ?;",
+                    (code, row["id"])
+                )
+                return code
+            except DatabaseError:
+                continue
+        return None
 
     def _ensure_default_room(self):
         try:
@@ -264,6 +288,7 @@ class SocketServer:
                 user_info = self.db_manager.fetch_one(
                     "SELECT id FROM users WHERE username = ?;", (username,)
                 )
+                # pyrefly: ignore[unsupported-operation]
                 user_id = user_info["id"]
                 
                 perm_info = self.db_manager.fetch_one(
@@ -485,9 +510,10 @@ class SocketServer:
                 self._send_error(client_socket, "Room name cannot be empty.")
                 return
             try:
+                invite_code = self._generate_invite_code()
                 self.db_manager.execute(
-                    "INSERT INTO rooms (name, creator_id) VALUES (?, ?);",
-                    (room_name, user_id)
+                    "INSERT INTO rooms (name, creator_id, invite_code) VALUES (?, ?, ?);",
+                    (room_name, user_id, invite_code)
                 )
                 self._join_room_logic(client_address, user_id, room_name)
 
@@ -496,7 +522,12 @@ class SocketServer:
                     message_type="CREATE_ROOM_RESP",
                     sender="SERVER",
                     receiver=logged_in_user,
-                    payload={"success": True, "room": room_name, "message": f"Group '{room_name}' created successfully."}
+                    payload={
+                        "success": True,
+                        "room": room_name,
+                        "invite_code": invite_code,
+                        "message": f"Group '{room_name}' created successfully."
+                    }
                 )
                 send_framed_packet(client_socket, creator_resp)
 
@@ -1010,6 +1041,54 @@ class SocketServer:
                 self._send_error(client_socket, f"Database error: {e}")
 
         # Standard join/leave commands
+        elif mtype == "GET_ROOM_INVITE":
+            room_name = payload.get("room", "").strip()
+            regenerate = bool(payload.get("regenerate", False))
+            if not room_name:
+                self._send_error(client_socket, "Room name is required.")
+                return
+            with self.lock:
+                is_member = room_name in self.client_rooms.get(client_address, set())
+            if user_role not in ["Admin", "Moderator"] and not is_member:
+                self._send_error(client_socket, "You must be a member of this group to view its invite.")
+                return
+            code = self._ensure_room_invite_code(room_name, force_regenerate=regenerate)
+            if not code:
+                self._send_error(client_socket, f"Room '{room_name}' does not exist.")
+                return
+            send_framed_packet(client_socket, Packet(
+                message_type="ROOM_INVITE_RESP",
+                sender="SERVER",
+                receiver=logged_in_user,
+                room=room_name,
+                payload={"room": room_name, "invite_code": code}
+            ))
+
+        elif mtype == "JOIN_BY_CODE":
+            code = payload.get("code", "").strip().upper()
+            if not code:
+                self._send_error(client_socket, "Invite code cannot be empty.")
+                return
+            room_row = self.db_manager.fetch_one(
+                "SELECT id, name FROM rooms WHERE UPPER(invite_code) = ?;", (code,)
+            )
+            if not room_row:
+                self._send_error(client_socket, f"Invalid invite code '{code}'.")
+                return
+            room_name = room_row["name"]
+            success = self._join_room_logic(client_address, user_id, room_name)
+            if success:
+                send_framed_packet(client_socket, Packet(
+                    message_type="JOIN_ROOM_RESP",
+                    sender="SERVER",
+                    receiver=logged_in_user,
+                    room=room_name,
+                    payload={"success": True, "message": f"Joined group '{room_name}' via invite code."}
+                ))
+                self._send_room_history(client_socket, room_name)
+            else:
+                self._send_error(client_socket, f"Failed to join group '{room_name}'.")
+
         elif mtype == "JOIN_ROOM":
             room_name = payload.get("room", "").strip()
             if not room_name:

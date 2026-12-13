@@ -49,6 +49,7 @@ class DatabaseManager:
                 name TEXT UNIQUE NOT NULL,
                 type TEXT NOT NULL DEFAULT 'Public',
                 creator_id INTEGER,
+                invite_code TEXT,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (creator_id) REFERENCES users(id) ON DELETE SET NULL
             );
@@ -101,6 +102,10 @@ class DatabaseManager:
         
         try:
             self.execute_transaction(schema_queries)
+            cols = [row["name"] for row in self.fetch_all("PRAGMA table_info(rooms);")]
+            if "invite_code" not in cols:
+                self.execute("ALTER TABLE rooms ADD COLUMN invite_code TEXT;")
+            self.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_invite_code ON rooms(invite_code);")
             logger.info("Database schemas initialized successfully.")
         except DatabaseError as e:
             logger.critical(f"Critical error during database schema initialization: {e}")

@@ -345,6 +345,7 @@ WEB_HTML = """<!DOCTYPE html>
       <span id="connText">Connecting to server...</span>
     </div>
 
+    <div id="inviteBanner" class="error-msg" style="color:#a5b4fc;margin-top:0;margin-bottom:8px;"></div>
     <label for="usernameInput">Set / Enter Username</label>
     <input id="usernameInput" type="text" placeholder="e.g. avijit" autocomplete="username" />
 
@@ -380,6 +381,10 @@ WEB_HTML = """<!DOCTYPE html>
         <input id="newRoomInput" type="text" placeholder="New group name..." />
         <button id="createRoomBtn" class="btn-small">+</button>
       </div>
+      <div class="inline-row">
+        <input id="joinCodeInput" type="text" placeholder="Invite code or link..." />
+        <button id="joinCodeBtn" class="btn-small">Join</button>
+      </div>
     </aside>
 
     <main class="chat-main">
@@ -387,11 +392,25 @@ WEB_HTML = """<!DOCTYPE html>
         <div class="header-left">
           <button id="toggleLeftBtn" class="mobile-btn">☰ Chats</button>
           <h2 id="activeChannelTitle">#General</h2>
+          <button id="invitePanelBtn" class="btn-small hidden">Invite / Add</button>
           <button id="leaveGroupBtn" class="btn-small hidden" style="border-color:rgba(248,113,113,0.45);color:#fca5a5;">Leave Group</button>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
           <span id="liveStatus" style="font-size:12px;color:#10b981;">● Connected</span>
           <button id="toggleRightBtn" class="mobile-btn">Find User</button>
+        </div>
+      </div>
+      <div id="invitePanel" class="hidden" style="padding:12px 20px;border-bottom:1px solid var(--border);background:rgba(26,30,41,0.95);display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;">
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:12px;">
+          <span style="color:var(--muted);">Code:</span>
+          <code id="inviteCodeDisplay" style="background:#0b0d14;padding:4px 8px;border-radius:6px;border:1px solid var(--border);color:#34d399;font-weight:700;">---</code>
+          <button id="copyCodeBtn" class="btn-small">Copy Code</button>
+          <button id="copyLinkBtn" class="btn-small">Copy Link</button>
+          <button id="regenInviteBtn" class="btn-small">New Code</button>
+        </div>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <input id="directAddInput" type="text" placeholder="Add username directly..." style="width:170px;padding:6px 10px;font-size:12px;border-radius:8px;" />
+          <button id="directAddBtn" class="btn-small">Add User</button>
         </div>
       </div>
       <div id="messagesBox" class="messages"></div>
@@ -435,7 +454,27 @@ WEB_HTML = """<!DOCTYPE html>
   const roomUnreadCounts = {};
   const roomMessages = {};
   const pmMessages = {};
+  const roomInviteCodes = {};
   let searchTimer = null;
+
+  function extractInviteCode(raw) {
+    const val = (raw || "").trim();
+    if (!val) return "";
+    try {
+      if (val.includes("invite=")) {
+        const u = new URL(val.startsWith("http") ? val : location.origin + "/" + val.replace(/^\/+/, ""));
+        const c = u.searchParams.get("invite");
+        if (c) return c.trim().toUpperCase();
+      }
+    } catch (_) {}
+    return val.toUpperCase();
+  }
+
+  let pendingInviteCode = extractInviteCode(new URLSearchParams(location.search).get("invite") || "");
+  if (pendingInviteCode) {
+    document.getElementById("inviteBanner").textContent =
+      `Group invite detected (${pendingInviteCode}). Sign in or sign up to join!`;
+  }
 
   const authView = document.getElementById("authView");
   const chatView = document.getElementById("chatView");
@@ -522,6 +561,11 @@ WEB_HTML = """<!DOCTYPE html>
           sendPacket("GET_ONLINE_LIST", { room: "General" });
           sendPacket("GET_ROOM_HISTORY", { room: "General" });
           sendPacket("FIND_USER", { query: "" });
+          if (pendingInviteCode) {
+            sendPacket("JOIN_BY_CODE", { code: pendingInviteCode });
+            pendingInviteCode = "";
+            try { history.replaceState({}, "", location.pathname); } catch (_) {}
+          }
         } else {
           authError.style.color = "#f87171";
           authError.textContent = p.message || "Login failed.";
@@ -542,9 +586,23 @@ WEB_HTML = """<!DOCTYPE html>
         if (p.success && p.room) {
           joinedRooms.add(p.room);
           if (!allRooms.includes(p.room)) allRooms.push(p.room);
+          if (p.invite_code) roomInviteCodes[p.room] = p.invite_code;
           switchRoom(p.room);
+          if (p.invite_code) {
+            updateInvitePanel(p.room, p.invite_code);
+            document.getElementById("invitePanel").classList.remove("hidden");
+          }
         } else {
           addSystemMsg(p.message || "Could not create room.");
+        }
+        break;
+
+      case "ROOM_INVITE_RESP":
+        if (p.room && p.invite_code) {
+          roomInviteCodes[p.room] = p.invite_code;
+          if (activeContext.type === "room" && activeContext.name === p.room) {
+            updateInvitePanel(p.room, p.invite_code);
+          }
         }
         break;
 
@@ -812,16 +870,27 @@ WEB_HTML = """<!DOCTYPE html>
     rightSidebar.classList.remove("open");
   }
 
+  function updateInvitePanel(room, code) {
+    document.getElementById("inviteCodeDisplay").textContent = code || "---";
+  }
+
   function switchRoom(r) {
     roomUnreadCounts[r] = 0;
     activeContext = { type: "room", name: r };
     activeChannelTitle.textContent = "#" + r;
     document.getElementById("msgInput").placeholder = `Message #${r}...`;
     const leaveBtn = document.getElementById("leaveGroupBtn");
+    const inviteBtn = document.getElementById("invitePanelBtn");
+    const invitePanel = document.getElementById("invitePanel");
     if (r !== "General") {
       leaveBtn.classList.remove("hidden");
+      inviteBtn.classList.remove("hidden");
+      updateInvitePanel(r, roomInviteCodes[r] || "---");
+      if (!roomInviteCodes[r]) sendPacket("GET_ROOM_INVITE", { room: r });
     } else {
       leaveBtn.classList.add("hidden");
+      inviteBtn.classList.add("hidden");
+      invitePanel.classList.add("hidden");
     }
     closeMobileDrawers();
     renderRooms();
@@ -840,6 +909,8 @@ WEB_HTML = """<!DOCTYPE html>
     activeChannelTitle.textContent = "@" + username + " (1-to-1 Private)";
     document.getElementById("msgInput").placeholder = `Private message @${username}...`;
     document.getElementById("leaveGroupBtn").classList.add("hidden");
+    document.getElementById("invitePanelBtn").classList.add("hidden");
+    document.getElementById("invitePanel").classList.add("hidden");
     closeMobileDrawers();
     renderRooms();
     renderPMList();
@@ -915,6 +986,55 @@ WEB_HTML = """<!DOCTYPE html>
       sendPacket("LEAVE_ROOM", { room: activeContext.name });
     }
   };
+  document.getElementById("invitePanelBtn").onclick = () => {
+    const panel = document.getElementById("invitePanel");
+    panel.classList.toggle("hidden");
+    if (!panel.classList.contains("hidden") && activeContext.type === "room") {
+      sendPacket("GET_ROOM_INVITE", { room: activeContext.name });
+    }
+  };
+  document.getElementById("regenInviteBtn").onclick = () => {
+    if (activeContext.type === "room" && activeContext.name !== "General") {
+      sendPacket("GET_ROOM_INVITE", { room: activeContext.name, regenerate: true });
+    }
+  };
+  document.getElementById("copyCodeBtn").onclick = async () => {
+    const code = document.getElementById("inviteCodeDisplay").textContent.trim();
+    if (code && code !== "---") {
+      try { await navigator.clipboard.writeText(code); } catch (_) {}
+      addSystemMsg(`Copied invite code: ${code}`);
+    }
+  };
+  document.getElementById("copyLinkBtn").onclick = async () => {
+    const code = document.getElementById("inviteCodeDisplay").textContent.trim();
+    if (code && code !== "---") {
+      const link = `${location.origin}/?invite=${encodeURIComponent(code)}`;
+      try { await navigator.clipboard.writeText(link); } catch (_) {}
+      addSystemMsg(`Copied invite link: ${link}`);
+    }
+  };
+  document.getElementById("directAddBtn").onclick = () => {
+    const inp = document.getElementById("directAddInput");
+    const target = inp.value.trim();
+    if (target && activeContext.type === "room" && activeContext.name !== "General") {
+      sendPacket("ADD_USER_TO_ROOM", { target, room: activeContext.name });
+      inp.value = "";
+    }
+  };
+  document.getElementById("directAddInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") document.getElementById("directAddBtn").click();
+  });
+  document.getElementById("joinCodeBtn").onclick = () => {
+    const inp = document.getElementById("joinCodeInput");
+    const code = extractInviteCode(inp.value);
+    if (code) {
+      sendPacket("JOIN_BY_CODE", { code });
+      inp.value = "";
+    }
+  };
+  document.getElementById("joinCodeInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") document.getElementById("joinCodeBtn").click();
+  });
 
   function triggerUserSearch() {
     sendPacket("FIND_USER", { query: userSearchInput.value.trim() });
