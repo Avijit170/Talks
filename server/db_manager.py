@@ -210,3 +210,44 @@ class DatabaseManager:
                 raise DatabaseError(f"Database transaction error: {e}")
             finally:
                 conn.close()
+
+    # ================= ROOM MEMBERSHIP HELPERS =================
+
+    def is_room_member(self, room_name, user_id):
+        """Returns True if the user is a member of room_name (or if room_name is 'General')."""
+        if room_name == "General":
+            return True
+        row = self.fetch_one(
+            """
+            SELECT 1 FROM room_members rm
+            JOIN rooms r ON r.id = rm.room_id
+            WHERE r.name = ? AND rm.user_id = ?;
+            """,
+            (room_name, user_id),
+        )
+        return row is not None
+
+    def add_room_member(self, room_name, user_id):
+        """Adds user_id to room_name in room_members. Returns False if room does not exist."""
+        room = self.fetch_one("SELECT id FROM rooms WHERE name = ?;", (room_name,))
+        if not room:
+            return False
+        self.execute(
+            "INSERT OR IGNORE INTO room_members (room_id, user_id) VALUES (?, ?);",
+            (room["id"], user_id),
+        )
+        return True
+
+    def join_room_by_code(self, invite_code, user_id):
+        """Looks up a room by invite_code (case-insensitive), adds user_id, and returns room name or None."""
+        row = self.fetch_one(
+            "SELECT id, name FROM rooms WHERE UPPER(invite_code) = UPPER(?);",
+            ((invite_code or "").strip(),),
+        )
+        if not row:
+            return None
+        self.execute(
+            "INSERT OR IGNORE INTO room_members (room_id, user_id) VALUES (?, ?);",
+            (row["id"], user_id),
+        )
+        return row["name"]

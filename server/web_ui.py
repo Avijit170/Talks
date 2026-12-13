@@ -470,7 +470,14 @@ WEB_HTML = """<!DOCTYPE html>
     return val.toUpperCase();
   }
 
-  let pendingInviteCode = extractInviteCode(new URLSearchParams(location.search).get("invite") || "");
+  const urlInvite = extractInviteCode(new URLSearchParams(window.location.search).get("invite") || "");
+  if (urlInvite) {
+    try { localStorage.setItem("pending_invite", urlInvite); } catch (_) {}
+  }
+  let pendingInviteCode = urlInvite;
+  if (!pendingInviteCode) {
+    try { pendingInviteCode = extractInviteCode(localStorage.getItem("pending_invite") || ""); } catch (_) {}
+  }
   if (pendingInviteCode) {
     document.getElementById("inviteBanner").textContent =
       `Group invite detected (${pendingInviteCode}). Sign in or sign up to join!`;
@@ -561,10 +568,14 @@ WEB_HTML = """<!DOCTYPE html>
           sendPacket("GET_ONLINE_LIST", { room: "General" });
           sendPacket("GET_ROOM_HISTORY", { room: "General" });
           sendPacket("FIND_USER", { query: "" });
-          if (pendingInviteCode) {
-            sendPacket("JOIN_BY_CODE", { code: pendingInviteCode });
+          const pending = pendingInviteCode || (() => {
+            try { return extractInviteCode(localStorage.getItem("pending_invite") || ""); } catch (_) { return ""; }
+          })();
+          if (pending) {
+            sendPacket("JOIN_BY_CODE", { code: pending });
             pendingInviteCode = "";
-            try { history.replaceState({}, "", location.pathname); } catch (_) {}
+            try { localStorage.removeItem("pending_invite"); } catch (_) {}
+            try { history.replaceState({}, "", "/"); } catch (_) {}
           }
         } else {
           authError.style.color = "#f87171";
