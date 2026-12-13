@@ -389,6 +389,45 @@ class SocketServer:
             except DatabaseError as e:
                 self._send_error(client_socket, f"Error fetching room members: {e}")
 
+        elif mtype == "FIND_USER":
+            query = (payload.get("query") or "").strip()
+            try:
+                if query:
+                    matched_users = self.db_manager.fetch_all("""
+                        SELECT username, status FROM users
+                        WHERE LOWER(username) LIKE LOWER(?) AND username != ?
+                        ORDER BY CASE status
+                            WHEN 'Online' THEN 1
+                            WHEN 'Idle' THEN 2
+                            WHEN 'Offline' THEN 3
+                            ELSE 4
+                        END ASC, username ASC
+                        LIMIT 20;
+                    """, (f"%{query}%", logged_in_user))
+                else:
+                    matched_users = self.db_manager.fetch_all("""
+                        SELECT username, status FROM users
+                        WHERE username != ?
+                        ORDER BY CASE status
+                            WHEN 'Online' THEN 1
+                            WHEN 'Idle' THEN 2
+                            WHEN 'Offline' THEN 3
+                            ELSE 4
+                        END ASC, username ASC
+                        LIMIT 20;
+                    """, (logged_in_user,))
+
+                resp = Packet(
+                    message_type="FIND_USER_RESP",
+                    sender="SERVER",
+                    receiver=logged_in_user,
+                    room=None,
+                    payload={"query": query, "users": matched_users}
+                )
+                send_framed_packet(client_socket, resp)
+            except DatabaseError as e:
+                self._send_error(client_socket, f"Error searching users: {e}")
+
         elif mtype == "PM":
             recipient_username = packet.receiver
             message_text = payload.get("text", "")

@@ -59,6 +59,7 @@ WEB_HTML = """<!DOCTYPE html>
       height: 8px;
       border-radius: 50%;
       background: var(--red);
+      flex-shrink: 0;
     }
     .dot.ok { background: var(--green); }
     .dot.wait { background: var(--yellow); }
@@ -121,8 +122,9 @@ WEB_HTML = """<!DOCTYPE html>
       width: 100vw;
       height: 100vh;
       display: grid;
-      grid-template-columns: 240px 1fr 220px;
+      grid-template-columns: 250px 1fr 260px;
       background: var(--bg);
+      position: relative;
     }
     .sidebar {
       background: var(--panel);
@@ -144,10 +146,11 @@ WEB_HTML = """<!DOCTYPE html>
     .user-badge {
       font-size: 12px;
       color: var(--muted);
-      margin-bottom: 16px;
+      margin-bottom: 14px;
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 8px;
     }
     .btn-small {
       background: rgba(99, 102, 241, 0.2);
@@ -157,7 +160,9 @@ WEB_HTML = """<!DOCTYPE html>
       padding: 4px 10px;
       font-size: 11px;
       cursor: pointer;
+      white-space: nowrap;
     }
+    .btn-small:hover { background: rgba(99, 102, 241, 0.35); }
     .section-title {
       font-size: 11px;
       font-weight: 700;
@@ -176,6 +181,7 @@ WEB_HTML = """<!DOCTYPE html>
       cursor: pointer;
       display: flex;
       align-items: center;
+      justify-content: space-between;
       gap: 8px;
       color: #d1d5db;
       margin-bottom: 3px;
@@ -186,13 +192,32 @@ WEB_HTML = """<!DOCTYPE html>
       color: #fff;
       font-weight: 600;
     }
-    .new-room-row {
+    .list-item-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .unread-badge {
+      background: var(--green);
+      color: #052e16;
+      font-size: 10px;
+      font-weight: 800;
+      padding: 2px 6px;
+      border-radius: 999px;
+      flex-shrink: 0;
+    }
+    .inline-row {
       display: flex;
       gap: 6px;
-      margin-top: 8px;
+      margin-top: 6px;
+      margin-bottom: 8px;
     }
-    .new-room-row input {
-      padding: 7px 10px;
+    .inline-row input {
+      padding: 8px 10px;
       font-size: 12px;
       border-radius: 8px;
     }
@@ -202,6 +227,7 @@ WEB_HTML = """<!DOCTYPE html>
       display: flex;
       flex-direction: column;
       height: 100vh;
+      min-width: 0;
     }
     .chat-header {
       padding: 14px 20px;
@@ -210,8 +236,31 @@ WEB_HTML = """<!DOCTYPE html>
       display: flex;
       justify-content: space-between;
       align-items: center;
+      gap: 10px;
     }
-    .chat-header h2 { font-size: 16px; font-weight: 700; }
+    .header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .chat-header h2 {
+      font-size: 16px;
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .mobile-btn {
+      display: none;
+      background: rgba(255, 255, 255, 0.08);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      padding: 5px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
     .messages {
       flex: 1;
       overflow-y: auto;
@@ -243,6 +292,7 @@ WEB_HTML = """<!DOCTYPE html>
       color: var(--muted);
       font-size: 12px;
       padding: 4px 8px;
+      text-align: center;
     }
     .msg-meta {
       font-size: 11px;
@@ -267,9 +317,21 @@ WEB_HTML = """<!DOCTYPE html>
       font-weight: 600;
       cursor: pointer;
     }
-    @media (max-width: 780px) {
+    @media (max-width: 820px) {
       .chat-shell { grid-template-columns: 1fr; }
-      .sidebar { display: none; }
+      .sidebar {
+        display: none;
+        position: fixed;
+        top: 0;
+        bottom: 0;
+        width: 260px;
+        z-index: 20;
+        box-shadow: 0 0 30px rgba(0, 0, 0, 0.7);
+      }
+      .sidebar.left { left: 0; }
+      .sidebar.right { right: 0; }
+      .sidebar.open { display: flex; }
+      .mobile-btn { display: inline-block; }
     }
   </style>
 </head>
@@ -283,7 +345,7 @@ WEB_HTML = """<!DOCTYPE html>
       <span id="connText">Connecting to server...</span>
     </div>
 
-    <label for="usernameInput">Username</label>
+    <label for="usernameInput">Set / Enter Username</label>
     <input id="usernameInput" type="text" placeholder="e.g. avijit" autocomplete="username" />
 
     <label for="passwordInput">Password</label>
@@ -296,12 +358,17 @@ WEB_HTML = """<!DOCTYPE html>
 
   <!-- Chat View -->
   <div id="chatView" class="chat-shell hidden">
-    <aside class="sidebar">
+    <aside id="leftSidebar" class="sidebar left">
       <div class="brand">Talks</div>
       <div class="user-badge">
-        <span id="currentUserLabel"></span>
+        <span>@<strong id="currentUserLabel"></strong></span>
         <button id="logoutBtn" class="btn-small">Logout</button>
       </div>
+
+      <div class="section-title">
+        <span>Private Chats (1-to-1)</span>
+      </div>
+      <div id="pmList"></div>
 
       <div class="section-title">
         <span>Rooms</span>
@@ -309,7 +376,7 @@ WEB_HTML = """<!DOCTYPE html>
       </div>
       <div id="roomsList"></div>
 
-      <div class="new-room-row">
+      <div class="inline-row">
         <input id="newRoomInput" type="text" placeholder="New room..." />
         <button id="createRoomBtn" class="btn-small">+</button>
       </div>
@@ -317,8 +384,14 @@ WEB_HTML = """<!DOCTYPE html>
 
     <main class="chat-main">
       <div class="chat-header">
-        <h2 id="activeChannelTitle">#General</h2>
-        <span id="liveStatus" style="font-size:12px;color:#10b981;">● Connected</span>
+        <div class="header-left">
+          <button id="toggleLeftBtn" class="mobile-btn">☰ Chats</button>
+          <h2 id="activeChannelTitle">#General</h2>
+        </div>
+        <div style="display:flex;align-items:center;gap:10px;">
+          <span id="liveStatus" style="font-size:12px;color:#10b981;">● Connected</span>
+          <button id="toggleRightBtn" class="mobile-btn">Find User</button>
+        </div>
       </div>
       <div id="messagesBox" class="messages"></div>
       <form id="msgForm" class="composer">
@@ -327,10 +400,19 @@ WEB_HTML = """<!DOCTYPE html>
       </form>
     </main>
 
-    <aside class="sidebar right">
+    <aside id="rightSidebar" class="sidebar right">
+      <div class="section-title">
+        <span>Find User</span>
+        <button id="refreshUsersBtn" class="btn-small">↻</button>
+      </div>
+      <div class="inline-row">
+        <input id="userSearchInput" type="text" placeholder="Search username..." />
+        <button id="userSearchBtn" class="btn-small">Find</button>
+      </div>
+      <div id="searchResultsList"></div>
+
       <div class="section-title">
         <span>Members</span>
-        <button id="refreshUsersBtn" class="btn-small">↻</button>
       </div>
       <div id="usersList"></div>
     </aside>
@@ -347,8 +429,11 @@ WEB_HTML = """<!DOCTYPE html>
   let activeContext = { type: "room", name: "General" };
   let joinedRooms = new Set(["General"]);
   let allRooms = ["General"];
+  const pmPeers = new Set();
+  const unreadCounts = {};
   const roomMessages = {};
   const pmMessages = {};
+  let searchTimer = null;
 
   const authView = document.getElementById("authView");
   const chatView = document.getElementById("chatView");
@@ -362,8 +447,13 @@ WEB_HTML = """<!DOCTYPE html>
   const passwordInput = document.getElementById("passwordInput");
   const messagesBox = document.getElementById("messagesBox");
   const roomsList = document.getElementById("roomsList");
+  const pmList = document.getElementById("pmList");
   const usersList = document.getElementById("usersList");
+  const searchResultsList = document.getElementById("searchResultsList");
+  const userSearchInput = document.getElementById("userSearchInput");
   const activeChannelTitle = document.getElementById("activeChannelTitle");
+  const leftSidebar = document.getElementById("leftSidebar");
+  const rightSidebar = document.getElementById("rightSidebar");
 
   function connect() {
     connDot.className = "dot wait";
@@ -412,7 +502,7 @@ WEB_HTML = """<!DOCTYPE html>
       case "REGISTER_RESP":
         if (p.success) {
           authError.style.color = "#10b981";
-          authError.textContent = p.message || "Registered! You can sign in now.";
+          authError.textContent = p.message || "Account created! You can sign in now.";
           toggleMode();
         } else {
           authError.style.color = "#f87171";
@@ -429,6 +519,7 @@ WEB_HTML = """<!DOCTYPE html>
           sendPacket("GET_ROOMS_LIST");
           sendPacket("GET_ONLINE_LIST", { room: "General" });
           sendPacket("GET_ROOM_HISTORY", { room: "General" });
+          sendPacket("FIND_USER", { query: "" });
         } else {
           authError.style.color = "#f87171";
           authError.textContent = p.message || "Login failed.";
@@ -485,28 +576,48 @@ WEB_HTML = """<!DOCTYPE html>
 
       case "PM": {
         const peer = pkt.sender === currentUser ? pkt.receiver : pkt.sender;
+        if (!peer) break;
+        pmPeers.add(peer);
         pmMessages[peer] = pmMessages[peer] || [];
         pmMessages[peer].push({ sender: pkt.sender, text: p.text || "", system: false });
-        if (activeContext.type === "pm" && activeContext.name === peer) renderMessages();
+        if (activeContext.type === "pm" && activeContext.name === peer) {
+          renderMessages();
+        } else {
+          unreadCounts[peer] = (unreadCounts[peer] || 0) + 1;
+        }
+        renderPMList();
         break;
       }
 
       case "PM_HISTORY": {
-        (p.messages || []).forEach(m => {
-          const peer = m.sender === currentUser ? m.recipient : m.sender;
+        const rows = p.history || p.messages || [];
+        rows.forEach(m => {
+          const peer = m.sender === currentUser ? (m.receiver || m.recipient) : m.sender;
           if (!peer) return;
+          pmPeers.add(peer);
           pmMessages[peer] = pmMessages[peer] || [];
-          pmMessages[peer].push({ sender: m.sender, text: m.content || m.text || "", system: false });
+          pmMessages[peer].push({
+            sender: m.sender,
+            text: m.text || m.content || "",
+            system: false
+          });
         });
+        renderPMList();
+        if (activeContext.type === "pm") renderMessages();
         break;
       }
 
       case "ONLINE_LIST_RESP":
-        renderUsers(p.online_users || []);
+        renderUserList(usersList, p.online_users || [], "No members");
+        break;
+
+      case "FIND_USER_RESP":
+        renderUserList(searchResultsList, p.users || [], "No matching user found");
         break;
 
       case "PRESENCE_UPDATE":
         sendPacket("GET_ONLINE_LIST", { room: activeContext.type === "room" ? activeContext.name : "General" });
+        sendPacket("FIND_USER", { query: userSearchInput.value.trim() });
         break;
 
       case "SYSTEM":
@@ -531,6 +642,15 @@ WEB_HTML = """<!DOCTYPE html>
   function renderMessages() {
     messagesBox.innerHTML = "";
     const list = (activeContext.type === "room" ? roomMessages[activeContext.name] : pmMessages[activeContext.name]) || [];
+    if (list.length === 0) {
+      const empty = document.createElement("div");
+      empty.className = "msg system";
+      empty.textContent = activeContext.type === "pm"
+        ? `Start a 1-to-1 private conversation with @${activeContext.name}`
+        : `No messages in #${activeContext.name} yet.`;
+      messagesBox.appendChild(empty);
+      return;
+    }
     list.forEach(m => {
       const div = document.createElement("div");
       if (m.system) {
@@ -549,6 +669,38 @@ WEB_HTML = """<!DOCTYPE html>
       messagesBox.appendChild(div);
     });
     messagesBox.scrollTop = messagesBox.scrollHeight;
+  }
+
+  function renderPMList() {
+    pmList.innerHTML = "";
+    if (pmPeers.size === 0) {
+      const hint = document.createElement("div");
+      hint.style.cssText = "font-size:12px;color:#8a92a5;padding:4px 6px;";
+      hint.textContent = "Find a user on the right to start 1-to-1 chat.";
+      pmList.appendChild(hint);
+      return;
+    }
+    Array.from(pmPeers).sort().forEach(peer => {
+      const item = document.createElement("div");
+      const isActive = activeContext.type === "pm" && activeContext.name === peer;
+      item.className = "list-item" + (isActive ? " active" : "");
+
+      const left = document.createElement("div");
+      left.className = "list-item-left";
+      left.textContent = "@ " + peer;
+      item.appendChild(left);
+
+      const unread = unreadCounts[peer] || 0;
+      if (unread > 0) {
+        const badge = document.createElement("span");
+        badge.className = "unread-badge";
+        badge.textContent = unread;
+        item.appendChild(badge);
+      }
+
+      item.onclick = () => switchPM(peer);
+      pmList.appendChild(item);
+    });
   }
 
   function renderRooms() {
@@ -570,38 +722,67 @@ WEB_HTML = """<!DOCTYPE html>
     });
   }
 
-  function renderUsers(users) {
-    usersList.innerHTML = "";
+  function renderUserList(container, users, emptyText) {
+    container.innerHTML = "";
+    if (!users || users.length === 0) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "font-size:12px;color:#8a92a5;padding:4px 6px;";
+      empty.textContent = emptyText;
+      container.appendChild(empty);
+      return;
+    }
     users.forEach(u => {
       const item = document.createElement("div");
       const isActive = activeContext.type === "pm" && activeContext.name === u.username;
       item.className = "list-item" + (isActive ? " active" : "");
+
+      const left = document.createElement("div");
+      left.className = "list-item-left";
       const dot = document.createElement("span");
       dot.className = "dot " + (u.status === "Online" ? "ok" : (u.status === "Idle" ? "wait" : ""));
       const name = document.createElement("span");
       name.textContent = u.username + (u.username === currentUser ? " (you)" : "");
-      item.appendChild(dot);
-      item.appendChild(name);
+      left.appendChild(dot);
+      left.appendChild(name);
+      item.appendChild(left);
+
       if (u.username !== currentUser) {
+        const tag = document.createElement("span");
+        tag.style.cssText = "font-size:10px;color:#818cf8;";
+        tag.textContent = "PM";
+        item.appendChild(tag);
         item.onclick = () => switchPM(u.username);
       }
-      usersList.appendChild(item);
+      container.appendChild(item);
     });
+  }
+
+  function closeMobileDrawers() {
+    leftSidebar.classList.remove("open");
+    rightSidebar.classList.remove("open");
   }
 
   function switchRoom(r) {
     activeContext = { type: "room", name: r };
     activeChannelTitle.textContent = "#" + r;
+    document.getElementById("msgInput").placeholder = `Message #${r}...`;
+    closeMobileDrawers();
     renderRooms();
+    renderPMList();
     renderMessages();
     sendPacket("GET_ROOM_HISTORY", { room: r });
     sendPacket("GET_ONLINE_LIST", { room: r });
   }
 
   function switchPM(username) {
+    pmPeers.add(username);
+    unreadCounts[username] = 0;
     activeContext = { type: "pm", name: username };
-    activeChannelTitle.textContent = "@" + username + " (Private)";
+    activeChannelTitle.textContent = "@" + username + " (1-to-1 Private)";
+    document.getElementById("msgInput").placeholder = `Private message @${username}...`;
+    closeMobileDrawers();
     renderRooms();
+    renderPMList();
     renderMessages();
   }
 
@@ -646,7 +827,14 @@ WEB_HTML = """<!DOCTYPE html>
     if (activeContext.type === "room") {
       sendPacket("MSG", { text }, activeContext.name, null);
     } else {
-      sendPacket("PM", { text }, null, activeContext.name);
+      const peer = activeContext.name;
+      if (sendPacket("PM", { text }, null, peer)) {
+        pmPeers.add(peer);
+        pmMessages[peer] = pmMessages[peer] || [];
+        pmMessages[peer].push({ sender: currentUser, text, system: false });
+        renderPMList();
+        renderMessages();
+      }
     }
     input.value = "";
   };
@@ -660,9 +848,32 @@ WEB_HTML = """<!DOCTYPE html>
     }
   };
 
+  function triggerUserSearch() {
+    sendPacket("FIND_USER", { query: userSearchInput.value.trim() });
+  }
+
+  userSearchInput.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(triggerUserSearch, 250);
+  });
+  userSearchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") triggerUserSearch();
+  });
+  document.getElementById("userSearchBtn").onclick = triggerUserSearch;
+
+  document.getElementById("toggleLeftBtn").onclick = () => {
+    rightSidebar.classList.remove("open");
+    leftSidebar.classList.toggle("open");
+  };
+  document.getElementById("toggleRightBtn").onclick = () => {
+    leftSidebar.classList.remove("open");
+    rightSidebar.classList.toggle("open");
+  };
+
   document.getElementById("refreshRoomsBtn").onclick = () => sendPacket("GET_ROOMS_LIST");
   document.getElementById("refreshUsersBtn").onclick = () => {
     sendPacket("GET_ONLINE_LIST", { room: activeContext.type === "room" ? activeContext.name : "General" });
+    triggerUserSearch();
   };
   document.getElementById("logoutBtn").onclick = () => sendPacket("LOGOUT");
 
