@@ -615,11 +615,13 @@ WEB_HTML = """<!DOCTYPE html>
         }
         break;
 
+      case "HISTORY":
       case "ROOM_HISTORY": {
         const r = pkt.room || "General";
-        roomMessages[r] = (p.messages || []).map(m => ({
-          sender: m.sender,
-          text: m.content || m.text || "",
+        const rows = p.history || p.messages || [];
+        roomMessages[r] = rows.map(m => ({
+          sender: m.username || m.sender,
+          text: m.text || m.content || "",
           system: false
         }));
         if (activeContext.type === "room" && activeContext.name === r) renderMessages();

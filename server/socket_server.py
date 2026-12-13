@@ -378,6 +378,12 @@ class SocketServer:
 
         elif mtype == "GET_ONLINE_LIST":
             room_name = payload.get("room", "General").strip() or "General"
+            if room_name != "General":
+                with self.lock:
+                    is_member = room_name in self.client_rooms.get(client_address, set())
+                if user_role not in ["Admin", "Moderator"] and not is_member:
+                    self._send_error(client_socket, f"Access Denied: You are not a member of group '{room_name}'.")
+                    return
             try:
                 if room_name == "General":
                     users_data = self.db_manager.fetch_all("""
@@ -560,8 +566,7 @@ class SocketServer:
                                 except Exception:
                                     pass
 
-                # Notify other online Admins/Moderators and refresh room list for all online users
-                all_rooms = [r["name"] for r in self.db_manager.fetch_all("SELECT name FROM rooms;")]
+                # Notify other online Admins/Moderators only (do not leak private groups to non-members)
                 with self.lock:
                     online_items = [
                         (addr, self.sessions.get(addr), self.clients.get(addr))
@@ -582,16 +587,6 @@ class SocketServer:
                             ))
                         except Exception:
                             pass
-                    try:
-                        send_framed_packet(sock, Packet(
-                            message_type="ROOMS_LIST_RESP",
-                            sender="SERVER",
-                            receiver=sess["username"],
-                            room=None,
-                            payload={"rooms": all_rooms}
-                        ))
-                    except Exception:
-                        pass
 
                 self._log_audit("INFO", f"Room '{room_name}' was created by '{logged_in_user}' (Role: {user_role}).")
             except DatabaseError:
@@ -1098,6 +1093,17 @@ class SocketServer:
             if not room:
                 self._send_error(client_socket, f"Room '{room_name}' does not exist.")
                 return
+            if room_name != "General" and user_role not in ["Admin", "Moderator"]:
+                existing_member = self.db_manager.fetch_one(
+                    "SELECT 1 FROM room_members WHERE room_id = ? AND user_id = ?;",
+                    (room["id"], user_id)
+                )
+                if not existing_member:
+                    self._send_error(
+                        client_socket,
+                        f"Access Denied: You must be added to '{room_name}' or join via an invite code/link."
+                    )
+                    return
             success = self._join_room_logic(client_address, user_id, room_name)
             if success:
                 resp = Packet(
@@ -1114,8 +1120,16 @@ class SocketServer:
 
         elif mtype == "GET_ROOMS_LIST":
             try:
-                rooms = self.db_manager.fetch_all("SELECT name FROM rooms;")
-                room_names = [r["name"] for r in rooms]
+                if user_role in ["Admin", "Moderator"]:
+                    rooms = self.db_manager.fetch_all("SELECT name FROM rooms;")
+                    room_names = [r["name"] for r in rooms]
+                else:
+                    rooms = self.db_manager.fetch_all("""
+                        SELECT rooms.name FROM rooms
+                        JOIN room_members ON rooms.id = room_members.room_id
+                        WHERE room_members.user_id = ?;
+                    """, (user_id,))
+                    room_names = ["General"] + [r["name"] for r in rooms if r["name"] != "General"]
                 resp = Packet(
                     message_type="ROOMS_LIST_RESP",
                     sender="SERVER",
