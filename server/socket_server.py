@@ -10,7 +10,7 @@ import secrets
 import string
 from common.protocol import Packet, WebSocketPacketTransport, receive_framed_packet, send_framed_packet
 from server.db_manager import DatabaseManager, DatabaseError
-from server.auth import register_user, login_user
+from server.auth import register_user, login_user, ensure_default_admin
 
 logger = logging.getLogger("server")
 
@@ -45,6 +45,7 @@ class SocketServer:
             os.makedirs(db_dir, exist_ok=True)
         self.db_manager = DatabaseManager(resolved_db_path)
         self._ensure_default_room()
+        ensure_default_admin(self.db_manager)
 
     def _generate_invite_code(self, length=8):
         alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"

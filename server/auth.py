@@ -1,3 +1,4 @@
+import os
 import bcrypt
 import logging
 from server.db_manager import DatabaseError
@@ -18,10 +19,41 @@ def verify_password(password: str, hashed: str) -> bool:
         logger.error(f"Password verification error: {e}")
         return False
 
+def ensure_default_admin(db_manager):
+    """
+    Ensures the single fixed Admin account exists with the Admin role.
+    Reads ADMIN_USERNAME (default 'admin') and ADMIN_PASSWORD (default 'Admin@1234') from env.
+    """
+    admin_user = os.environ.get("ADMIN_USERNAME", "admin").strip() or "admin"
+    admin_pass = os.environ.get("ADMIN_PASSWORD", "Admin@1234").strip() or "Admin@1234"
+    hashed = hash_password(admin_pass)
+
+    try:
+        existing = db_manager.fetch_one("SELECT id FROM users WHERE username = ?;", (admin_user,))
+        if not existing:
+            db_manager.execute(
+                "INSERT INTO users (username, password_hash, status, is_banned) VALUES (?, ?, 'Offline', 0);",
+                (admin_user, hashed),
+            )
+            existing = db_manager.fetch_one("SELECT id FROM users WHERE username = ?;", (admin_user,))
+
+        if existing:
+            db_manager.execute(
+                """
+                INSERT INTO permissions (user_id, role) VALUES (?, 'Admin')
+                ON CONFLICT(user_id) DO UPDATE SET role = 'Admin';
+                """,
+                (existing["id"],),
+            )
+        logger.info(f"Default Admin account ensured: '{admin_user}'")
+    except DatabaseError as e:
+        logger.error(f"Failed to ensure default Admin account: {e}")
+
+
 def register_user(db_manager, username, password):
     """
-    Registers a new user and configures their permissions.
-    The first registered user is automatically set to Admin role.
+    Registers a new user with the standard 'User' role.
+    Only the fixed Admin account holds the Admin role.
     """
     username = username.strip()
     password = password.strip()
@@ -32,10 +64,7 @@ def register_user(db_manager, username, password):
     hashed = hash_password(password)
     
     try:
-        # Check if database has users
-        user_count = db_manager.fetch_one("SELECT COUNT(*) as count FROM users;")
-        is_first = (user_count["count"] == 0)
-        role = "Admin" if is_first else "User"
+        role = "User"
         
         # Execute registration inside a transaction block to maintain database consistency
         # Inserts user and establishes permissions in one go

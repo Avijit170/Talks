@@ -375,8 +375,11 @@ class DatabaseManager:
         return rowcount > 0
 
     def set_user_role(self, target_username, role):
-        if role not in ("User", "Moderator", "Admin"):
-            return False
+        primary_admin = os.environ.get("ADMIN_USERNAME", "admin").strip() or "admin"
+        if target_username == primary_admin:
+            return False  # Primary Admin role cannot be changed
+        if role not in ("User", "Moderator"):
+            return False  # Only the single primary Admin account can hold the Admin role
         row = self.fetch_one("SELECT id FROM users WHERE username = ?;", (target_username,))
         if not row:
             return False
