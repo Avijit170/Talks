@@ -38,6 +38,7 @@ class DatabaseManager:
                 username TEXT UNIQUE NOT NULL,
                 password_hash TEXT NOT NULL,
                 status TEXT NOT NULL DEFAULT 'Offline',
+                is_banned INTEGER NOT NULL DEFAULT 0,
                 last_seen DATETIME DEFAULT CURRENT_TIMESTAMP,
                 created_at DATETIME DEFAULT CURRENT_TIMESTAMP
             );
@@ -62,6 +63,8 @@ class DatabaseManager:
                 sender_id INTEGER NOT NULL,
                 recipient_id INTEGER,
                 content TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'sent',
+                is_edited INTEGER NOT NULL DEFAULT 0,
                 sent_at DATETIME DEFAULT CURRENT_TIMESTAMP,
                 FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
                 FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -240,16 +243,15 @@ class DatabaseManager:
         return True
 
     def _migrate_columns(self):
-        migrations = [
-            "ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0;",
-            "ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent';",
-            "ALTER TABLE messages ADD COLUMN is_edited INTEGER NOT NULL DEFAULT 0;",
-        ]
-        for sql in migrations:
-            try:
-                self.execute(sql)
-            except Exception:
-                pass  # Column already exists
+        user_cols = [row["name"] for row in self.fetch_all("PRAGMA table_info(users);")]
+        if "is_banned" not in user_cols:
+            self.execute("ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0;")
+
+        msg_cols = [row["name"] for row in self.fetch_all("PRAGMA table_info(messages);")]
+        if "status" not in msg_cols:
+            self.execute("ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent';")
+        if "is_edited" not in msg_cols:
+            self.execute("ALTER TABLE messages ADD COLUMN is_edited INTEGER NOT NULL DEFAULT 0;")
 
     def get_user_role(self, username):
         row = self.fetch_one(
@@ -365,9 +367,10 @@ class DatabaseManager:
         }
 
     def set_user_ban(self, target_username, banned):
+        new_status = "Banned" if banned else "Offline"
         rowcount = self.execute(
-            "UPDATE users SET is_banned = ? WHERE username = ?;",
-            (1 if banned else 0, target_username),
+            "UPDATE users SET is_banned = ?, status = ? WHERE username = ?;",
+            (1 if banned else 0, new_status, target_username),
         )
         return rowcount > 0
 
