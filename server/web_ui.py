@@ -371,13 +371,13 @@ WEB_HTML = """<!DOCTYPE html>
       <div id="pmList"></div>
 
       <div class="section-title">
-        <span>Rooms</span>
+        <span>Groups / Rooms</span>
         <button id="refreshRoomsBtn" class="btn-small">↻</button>
       </div>
       <div id="roomsList"></div>
 
       <div class="inline-row">
-        <input id="newRoomInput" type="text" placeholder="New room..." />
+        <input id="newRoomInput" type="text" placeholder="New group name..." />
         <button id="createRoomBtn" class="btn-small">+</button>
       </div>
     </aside>
@@ -387,6 +387,7 @@ WEB_HTML = """<!DOCTYPE html>
         <div class="header-left">
           <button id="toggleLeftBtn" class="mobile-btn">☰ Chats</button>
           <h2 id="activeChannelTitle">#General</h2>
+          <button id="leaveGroupBtn" class="btn-small hidden" style="border-color:rgba(248,113,113,0.45);color:#fca5a5;">Leave Group</button>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
           <span id="liveStatus" style="font-size:12px;color:#10b981;">● Connected</span>
@@ -431,6 +432,7 @@ WEB_HTML = """<!DOCTYPE html>
   let allRooms = ["General"];
   const pmPeers = new Set();
   const unreadCounts = {};
+  const roomUnreadCounts = {};
   const roomMessages = {};
   const pmMessages = {};
   let searchTimer = null;
@@ -570,9 +572,26 @@ WEB_HTML = """<!DOCTYPE html>
         const r = pkt.room || "General";
         roomMessages[r] = roomMessages[r] || [];
         roomMessages[r].push({ sender: pkt.sender, text: p.text || "", system: false });
-        if (activeContext.type === "room" && activeContext.name === r) renderMessages();
+        if (activeContext.type === "room" && activeContext.name === r) {
+          renderMessages();
+        } else {
+          roomUnreadCounts[r] = (roomUnreadCounts[r] || 0) + 1;
+          renderRooms();
+        }
         break;
       }
+
+      case "LEAVE_ROOM_RESP":
+        if (p.success && pkt.room) {
+          joinedRooms.delete(pkt.room);
+          delete roomUnreadCounts[pkt.room];
+          if (activeContext.type === "room" && activeContext.name === pkt.room) {
+            switchRoom("General");
+          } else {
+            renderRooms();
+          }
+        }
+        break;
 
       case "PM": {
         const peer = pkt.sender === currentUser ? pkt.receiver : pkt.sender;
@@ -710,7 +729,20 @@ WEB_HTML = """<!DOCTYPE html>
       const item = document.createElement("div");
       const isActive = activeContext.type === "room" && activeContext.name === r;
       item.className = "list-item" + (isActive ? " active" : "");
-      item.textContent = (joinedRooms.has(r) ? "# " : "+ ") + r;
+
+      const left = document.createElement("div");
+      left.className = "list-item-left";
+      left.textContent = (joinedRooms.has(r) ? "# " : "+ ") + r;
+      item.appendChild(left);
+
+      const unread = roomUnreadCounts[r] || 0;
+      if (unread > 0) {
+        const badge = document.createElement("span");
+        badge.className = "unread-badge";
+        badge.textContent = unread;
+        item.appendChild(badge);
+      }
+
       item.onclick = () => {
         if (joinedRooms.has(r)) {
           switchRoom(r);
@@ -747,10 +779,28 @@ WEB_HTML = """<!DOCTYPE html>
       item.appendChild(left);
 
       if (u.username !== currentUser) {
+        const actions = document.createElement("div");
+        actions.style.cssText = "display:flex;align-items:center;gap:6px;flex-shrink:0;";
+
+        if (activeContext.type === "room" && activeContext.name !== "General") {
+          const addBtn = document.createElement("button");
+          addBtn.className = "btn-small";
+          addBtn.style.cssText = "padding:2px 6px;font-size:10px;";
+          addBtn.textContent = "+ Group";
+          addBtn.title = `Add ${u.username} to #${activeContext.name}`;
+          addBtn.onclick = (e) => {
+            e.stopPropagation();
+            sendPacket("ADD_USER_TO_ROOM", { target: u.username, room: activeContext.name });
+            sendPacket("GET_ONLINE_LIST", { room: activeContext.name });
+          };
+          actions.appendChild(addBtn);
+        }
+
         const tag = document.createElement("span");
         tag.style.cssText = "font-size:10px;color:#818cf8;";
         tag.textContent = "PM";
-        item.appendChild(tag);
+        actions.appendChild(tag);
+        item.appendChild(actions);
         item.onclick = () => switchPM(u.username);
       }
       container.appendChild(item);
@@ -763,13 +813,22 @@ WEB_HTML = """<!DOCTYPE html>
   }
 
   function switchRoom(r) {
+    roomUnreadCounts[r] = 0;
     activeContext = { type: "room", name: r };
     activeChannelTitle.textContent = "#" + r;
     document.getElementById("msgInput").placeholder = `Message #${r}...`;
+    const leaveBtn = document.getElementById("leaveGroupBtn");
+    if (r !== "General") {
+      leaveBtn.classList.remove("hidden");
+    } else {
+      leaveBtn.classList.add("hidden");
+    }
     closeMobileDrawers();
     renderRooms();
     renderPMList();
     renderMessages();
+    renderUserList(searchResultsList, [], "Type a username to find");
+    sendPacket("FIND_USER", { query: userSearchInput.value.trim() });
     sendPacket("GET_ROOM_HISTORY", { room: r });
     sendPacket("GET_ONLINE_LIST", { room: r });
   }
@@ -780,6 +839,7 @@ WEB_HTML = """<!DOCTYPE html>
     activeContext = { type: "pm", name: username };
     activeChannelTitle.textContent = "@" + username + " (1-to-1 Private)";
     document.getElementById("msgInput").placeholder = `Private message @${username}...`;
+    document.getElementById("leaveGroupBtn").classList.add("hidden");
     closeMobileDrawers();
     renderRooms();
     renderPMList();
@@ -845,6 +905,14 @@ WEB_HTML = """<!DOCTYPE html>
     if (name) {
       sendPacket("CREATE_ROOM", { room: name });
       inp.value = "";
+    }
+  };
+  document.getElementById("newRoomInput").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") document.getElementById("createRoomBtn").click();
+  });
+  document.getElementById("leaveGroupBtn").onclick = () => {
+    if (activeContext.type === "room" && activeContext.name !== "General") {
+      sendPacket("LEAVE_ROOM", { room: activeContext.name });
     }
   };
 

@@ -479,10 +479,8 @@ class SocketServer:
         # ================= ADMINISTRATIVE / RBAC MODERATION HANDLERS =================
 
         elif mtype == "CREATE_ROOM":
-            if user_role not in ["Admin", "Moderator"]:
-                self._send_error(client_socket, "Permission Denied: Only Admins and Moderators can create rooms.")
-                return
             room_name = payload.get("room", "").strip()
+            initial_members = payload.get("members") or []
             if not room_name:
                 self._send_error(client_socket, "Room name cannot be empty.")
                 return
@@ -492,24 +490,77 @@ class SocketServer:
                     (room_name, user_id)
                 )
                 self._join_room_logic(client_address, user_id, room_name)
-                
-                # Auto-append newly created rooms for all online Admins/Moderators
-                with self.lock:
-                    for addr, sess in self.sessions.items():
-                        if sess["role"] in ["Admin", "Moderator"]:
-                            self.client_rooms[addr].add(room_name)
-                            sock = self.clients.get(addr)
-                            if sock:
-                                notify = Packet(
-                                    message_type="CREATE_ROOM_RESP",
-                                    sender="SERVER",
-                                    receiver=sess["username"],
-                                    payload={"success": True, "room": room_name, "message": f"Room '{room_name}' created successfully."}
-                                )
+
+                # Send CREATE_ROOM_RESP to creator
+                creator_resp = Packet(
+                    message_type="CREATE_ROOM_RESP",
+                    sender="SERVER",
+                    receiver=logged_in_user,
+                    payload={"success": True, "room": room_name, "message": f"Group '{room_name}' created successfully."}
+                )
+                send_framed_packet(client_socket, creator_resp)
+
+                # Optionally add initial members to the new group
+                room_row = self.db_manager.fetch_one("SELECT id FROM rooms WHERE name = ?;", (room_name,))
+                if room_row and isinstance(initial_members, list):
+                    for member_name in initial_members:
+                        member_name = str(member_name).strip()
+                        if not member_name or member_name == logged_in_user:
+                            continue
+                        member_user = self.db_manager.fetch_one("SELECT id FROM users WHERE username = ?;", (member_name,))
+                        if member_user:
+                            self.db_manager.execute(
+                                "INSERT OR IGNORE INTO room_members (room_id, user_id) VALUES (?, ?);",
+                                (room_row["id"], member_user["id"])
+                            )
+                            m_addr, m_sock = self._get_online_user_socket(member_name)
+                            if m_addr and m_sock:
+                                with self.lock:
+                                    if m_addr in self.client_rooms:
+                                        self.client_rooms[m_addr].add(room_name)
                                 try:
-                                    send_framed_packet(sock, notify)
+                                    send_framed_packet(m_sock, Packet(
+                                        message_type="JOIN_ROOM_RESP",
+                                        sender="SERVER",
+                                        receiver=member_name,
+                                        room=room_name,
+                                        payload={"success": True, "message": f"Added to group '{room_name}' by '{logged_in_user}'."}
+                                    ))
                                 except Exception:
                                     pass
+
+                # Notify other online Admins/Moderators and refresh room list for all online users
+                all_rooms = [r["name"] for r in self.db_manager.fetch_all("SELECT name FROM rooms;")]
+                with self.lock:
+                    online_items = [
+                        (addr, self.sessions.get(addr), self.clients.get(addr))
+                        for addr in list(self.sessions.keys())
+                    ]
+                for addr, sess, sock in online_items:
+                    if not sess or not sock:
+                        continue
+                    if addr != client_address and sess["role"] in ["Admin", "Moderator"]:
+                        with self.lock:
+                            self.client_rooms[addr].add(room_name)
+                        try:
+                            send_framed_packet(sock, Packet(
+                                message_type="CREATE_ROOM_RESP",
+                                sender="SERVER",
+                                receiver=sess["username"],
+                                payload={"success": True, "room": room_name, "message": f"Group '{room_name}' created by '{logged_in_user}'."}
+                            ))
+                        except Exception:
+                            pass
+                    try:
+                        send_framed_packet(sock, Packet(
+                            message_type="ROOMS_LIST_RESP",
+                            sender="SERVER",
+                            receiver=sess["username"],
+                            room=None,
+                            payload={"rooms": all_rooms}
+                        ))
+                    except Exception:
+                        pass
 
                 self._log_audit("INFO", f"Room '{room_name}' was created by '{logged_in_user}' (Role: {user_role}).")
             except DatabaseError:
@@ -608,13 +659,15 @@ class SocketServer:
                 self._send_error(client_socket, f"Error kicking user: {e}")
 
         elif mtype == "ADD_USER_TO_ROOM":
-            if user_role not in ["Admin", "Moderator"]:
-                self._send_error(client_socket, "Permission Denied: Only Admins and Moderators can add users to rooms.")
-                return
             target_username = payload.get("target", "").strip()
             room_name = payload.get("room", "").strip()
             if not target_username or not room_name:
                 self._send_error(client_socket, "Target user and room name must be specified.")
+                return
+            with self.lock:
+                is_member = room_name in self.client_rooms.get(client_address, set())
+            if user_role not in ["Admin", "Moderator"] and not is_member:
+                self._send_error(client_socket, "Permission Denied: You must be a member of this group to add users.")
                 return
             try:
                 target_user = self.db_manager.fetch_one("SELECT id FROM users WHERE username = ?;", (target_username,))
