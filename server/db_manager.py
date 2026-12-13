@@ -106,6 +106,7 @@ class DatabaseManager:
             if "invite_code" not in cols:
                 self.execute("ALTER TABLE rooms ADD COLUMN invite_code TEXT;")
             self.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_rooms_invite_code ON rooms(invite_code);")
+            self._migrate_columns()
             logger.info("Database schemas initialized successfully.")
         except DatabaseError as e:
             logger.critical(f"Critical error during database schema initialization: {e}")
@@ -235,6 +236,153 @@ class DatabaseManager:
         self.execute(
             "INSERT OR IGNORE INTO room_members (room_id, user_id) VALUES (?, ?);",
             (room["id"], user_id),
+        )
+        return True
+
+    def _migrate_columns(self):
+        migrations = [
+            "ALTER TABLE users ADD COLUMN is_banned INTEGER NOT NULL DEFAULT 0;",
+            "ALTER TABLE messages ADD COLUMN status TEXT NOT NULL DEFAULT 'sent';",
+            "ALTER TABLE messages ADD COLUMN is_edited INTEGER NOT NULL DEFAULT 0;",
+        ]
+        for sql in migrations:
+            try:
+                self.execute(sql)
+            except Exception:
+                pass  # Column already exists
+
+    def get_user_role(self, username):
+        row = self.fetch_one(
+            """
+            SELECT COALESCE(p.role, 'User') AS role
+            FROM users u
+            LEFT JOIN permissions p ON p.user_id = u.id
+            WHERE u.username = ?;
+            """,
+            (username,),
+        )
+        return row["role"] if row else "User"
+
+    def edit_message(self, msg_id, username, new_text):
+        row = self.fetch_one(
+            """
+            SELECT m.id, m.room_id, r.name AS room_name, u.username AS sender, rec.username AS receiver
+            FROM messages m
+            JOIN users u ON u.id = m.sender_id
+            LEFT JOIN rooms r ON r.id = m.room_id
+            LEFT JOIN users rec ON rec.id = m.recipient_id
+            WHERE m.id = ?;
+            """,
+            (msg_id,),
+        )
+        if not row or row["sender"] != username:
+            return None
+        self.execute(
+            "UPDATE messages SET content = ?, is_edited = 1 WHERE id = ?;",
+            (new_text, msg_id),
+        )
+        return {
+            "id": row["id"],
+            "room": row["room_name"],
+            "sender": row["sender"],
+            "receiver": row["receiver"],
+            "text": new_text,
+            "is_edited": True,
+        }
+
+    def delete_message(self, msg_id, username, is_staff=False):
+        row = self.fetch_one(
+            """
+            SELECT m.id, m.room_id, r.name AS room_name, u.username AS sender, rec.username AS receiver
+            FROM messages m
+            JOIN users u ON u.id = m.sender_id
+            LEFT JOIN rooms r ON r.id = m.room_id
+            LEFT JOIN users rec ON rec.id = m.recipient_id
+            WHERE m.id = ?;
+            """,
+            (msg_id,),
+        )
+        if not row:
+            return None
+        if row["sender"] != username and not is_staff:
+            return None
+        self.execute("DELETE FROM messages WHERE id = ?;", (msg_id,))
+        return {
+            "id": row["id"],
+            "room": row["room_name"],
+            "sender": row["sender"],
+            "receiver": row["receiver"],
+        }
+
+    def update_message_status(self, msg_ids, status):
+        """status: 'delivered' or 'seen'. Returns list of (msg_id, sender_username)."""
+        if not msg_ids or status not in ("delivered", "seen"):
+            return []
+        placeholders = ",".join("?" for _ in msg_ids)
+        cond = "m.status = 'sent'" if status == "delivered" else "m.status IN ('sent', 'delivered')"
+        rows = self.fetch_all(
+            f"""
+            SELECT m.id, u.username AS sender
+            FROM messages m
+            JOIN users u ON u.id = m.sender_id
+            WHERE m.id IN ({placeholders}) AND {cond};
+            """,
+            tuple(msg_ids),
+        )
+        if rows:
+            valid_ids = [r["id"] for r in rows]
+            ph2 = ",".join("?" for _ in valid_ids)
+            self.execute(
+                f"UPDATE messages SET status = ? WHERE id IN ({ph2});",
+                tuple([status] + valid_ids),
+            )
+        return [(r["id"], r["sender"]) for r in rows]
+
+    def get_admin_overview(self):
+        users = self.fetch_all(
+            """
+            SELECT u.id, u.username, u.status, COALESCE(p.role, 'User') AS role, COALESCE(u.is_banned, 0) AS is_banned
+            FROM users u
+            LEFT JOIN permissions p ON p.user_id = u.id
+            ORDER BY u.id ASC;
+            """
+        )
+        rooms = self.fetch_all("SELECT id, name, invite_code FROM rooms ORDER BY id ASC;")
+        total_row = self.fetch_one("SELECT COUNT(*) AS cnt FROM messages;")
+        return {
+            "users": [
+                {
+                    "id": u["id"],
+                    "username": u["username"],
+                    "status": u["status"],
+                    "role": u["role"],
+                    "is_banned": bool(u["is_banned"]),
+                }
+                for u in users
+            ],
+            "rooms": [{"id": r["id"], "name": r["name"], "invite_code": r["invite_code"]} for r in rooms],
+            "total_messages": total_row["cnt"] if total_row else 0,
+        }
+
+    def set_user_ban(self, target_username, banned):
+        rowcount = self.execute(
+            "UPDATE users SET is_banned = ? WHERE username = ?;",
+            (1 if banned else 0, target_username),
+        )
+        return rowcount > 0
+
+    def set_user_role(self, target_username, role):
+        if role not in ("User", "Moderator", "Admin"):
+            return False
+        row = self.fetch_one("SELECT id FROM users WHERE username = ?;", (target_username,))
+        if not row:
+            return False
+        self.execute(
+            """
+            INSERT INTO permissions (user_id, role) VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET role = excluded.role;
+            """,
+            (row["id"], role),
         )
         return True
 

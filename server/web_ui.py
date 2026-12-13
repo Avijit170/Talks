@@ -317,6 +317,21 @@ WEB_HTML = """<!DOCTYPE html>
       font-weight: 600;
       cursor: pointer;
     }
+    .tick { font-size: 12px; margin-left: 6px; font-weight: bold; letter-spacing: -2px; }
+    .tick.sent      { color: #ffffff; opacity: 0.75; }
+    .tick.delivered { color: #ffffff; opacity: 0.95; }
+    .tick.seen      { color: #22c55e; }
+    .msg-actions { display: inline-flex; gap: 6px; margin-left: 8px; opacity: 0.75; }
+    .msg-actions button { background: none; border: none; color: #cbd5e1; cursor: pointer; font-size: 11px; }
+    .msg-actions button:hover { color: #fff; text-decoration: underline; }
+    .edited-tag { font-size: 10px; opacity: 0.65; margin-left: 4px; font-style: italic; }
+
+    /* Admin Modal */
+    #adminModal { display:none; position:fixed; inset:0; background:rgba(0,0,0,.65); z-index:999; align-items:center; justify-content:center; }
+    .admin-card { background:#1e293b; color:#f8fafc; width:92%; max-width:650px; border-radius:12px; padding:20px; max-height:85vh; overflow-y:auto; border:1px solid var(--border); }
+    .admin-card table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+    .admin-card th, .admin-card td { padding:8px; border-bottom:1px solid #334155; text-align:left; }
+    .admin-card select, .admin-card button { background:#0f172a; color:#f8fafc; border:1px solid #475569; border-radius:6px; padding:4px 8px; font-size:12px; cursor:pointer; }
     @media (max-width: 820px) {
       .chat-shell { grid-template-columns: 1fr; }
       .sidebar {
@@ -396,6 +411,7 @@ WEB_HTML = """<!DOCTYPE html>
           <button id="leaveGroupBtn" class="btn-small hidden" style="border-color:rgba(248,113,113,0.45);color:#fca5a5;">Leave Group</button>
         </div>
         <div style="display:flex;align-items:center;gap:10px;">
+          <button id="adminBtn" class="btn-small hidden" onclick="openAdminPanel()">Admin Panel</button>
           <span id="liveStatus" style="font-size:12px;color:#10b981;">● Connected</span>
           <button id="toggleRightBtn" class="mobile-btn">Find User</button>
         </div>
@@ -438,6 +454,22 @@ WEB_HTML = """<!DOCTYPE html>
     </aside>
   </div>
 
+  <div id="adminModal">
+    <div class="admin-card">
+      <div style="display:flex; justify-content:space-between; align-items:center;">
+        <h3>Admin Control Panel</h3>
+        <button onclick="document.getElementById('adminModal').style.display='none'">X</button>
+      </div>
+      <p id="adminStats" style="margin-top:8px;font-size:13px;color:#94a3b8;"></p>
+      <table>
+        <thead>
+          <tr><th>User</th><th>Status</th><th>Role</th><th>Action</th></tr>
+        </thead>
+        <tbody id="adminUsersBody"></tbody>
+      </table>
+    </div>
+  </div>
+
 <script>
   const wsProto = location.protocol === "https:" ? "wss://" : "ws://";
   const wsUrl = wsProto + location.host;
@@ -446,6 +478,7 @@ WEB_HTML = """<!DOCTYPE html>
   let connected = false;
   let isRegister = false;
   let currentUser = null;
+  let currentRole = "User";
   let activeContext = { type: "room", name: "General" };
   let joinedRooms = new Set(["General"]);
   let allRooms = ["General"];
@@ -561,6 +594,12 @@ WEB_HTML = """<!DOCTYPE html>
       case "LOGIN_RESP":
         if (p.success) {
           currentUser = usernameInput.value.trim();
+          const roleMatch = (p.message || "").match(/Role:\s*(Admin|Moderator|User)/i);
+          currentRole = roleMatch ? roleMatch[1] : "User";
+          const adminBtn = document.getElementById("adminBtn");
+          if (currentRole === "Admin") adminBtn.classList.remove("hidden");
+          else adminBtn.classList.add("hidden");
+
           document.getElementById("currentUserLabel").textContent = currentUser;
           authView.classList.add("hidden");
           chatView.classList.remove("hidden");
@@ -631,23 +670,43 @@ WEB_HTML = """<!DOCTYPE html>
         const r = pkt.room || "General";
         const rows = p.history || p.messages || [];
         roomMessages[r] = rows.map(m => ({
+          id: m.id,
           sender: m.username || m.sender,
           text: m.text || m.content || "",
+          status: m.status || "sent",
+          is_edited: Boolean(m.is_edited),
           system: false
         }));
-        if (activeContext.type === "room" && activeContext.name === r) renderMessages();
+        if (activeContext.type === "room" && activeContext.name === r) {
+          renderMessages();
+          acknowledgeMessages(
+            roomMessages[r].filter(m => m.id && m.sender !== currentUser && m.status !== "seen").map(m => m.id)
+          );
+        }
         break;
       }
 
       case "MSG": {
         const r = pkt.room || "General";
         roomMessages[r] = roomMessages[r] || [];
-        roomMessages[r].push({ sender: pkt.sender, text: p.text || "", system: false });
+        const msgObj = {
+          id: p.id,
+          sender: pkt.sender,
+          text: p.text || "",
+          status: p.status || "sent",
+          is_edited: Boolean(p.is_edited),
+          system: false
+        };
+        roomMessages[r].push(msgObj);
         if (activeContext.type === "room" && activeContext.name === r) {
           renderMessages();
+          if (msgObj.id && msgObj.sender !== currentUser) acknowledgeMessages([msgObj.id]);
         } else {
           roomUnreadCounts[r] = (roomUnreadCounts[r] || 0) + 1;
           renderRooms();
+          if (msgObj.id && msgObj.sender !== currentUser) {
+            sendPacket("MARK_DELIVERED", { msg_ids: [msgObj.id] });
+          }
         }
         break;
       }
@@ -669,13 +728,43 @@ WEB_HTML = """<!DOCTYPE html>
         if (!peer) break;
         pmPeers.add(peer);
         pmMessages[peer] = pmMessages[peer] || [];
-        pmMessages[peer].push({ sender: pkt.sender, text: p.text || "", system: false });
+        const pmObj = {
+          id: p.id,
+          sender: pkt.sender,
+          text: p.text || "",
+          status: p.status || "sent",
+          is_edited: Boolean(p.is_edited),
+          system: false
+        };
+        pmMessages[peer].push(pmObj);
         if (activeContext.type === "pm" && activeContext.name === peer) {
           renderMessages();
+          if (pmObj.id && pmObj.sender !== currentUser) acknowledgeMessages([pmObj.id]);
         } else {
           unreadCounts[peer] = (unreadCounts[peer] || 0) + 1;
+          if (pmObj.id && pmObj.sender !== currentUser) {
+            sendPacket("MARK_DELIVERED", { msg_ids: [pmObj.id] });
+          }
         }
         renderPMList();
+        break;
+      }
+
+      case "PM_SENT": {
+        const peer = p.receiver;
+        if (!peer) break;
+        pmPeers.add(peer);
+        pmMessages[peer] = pmMessages[peer] || [];
+        pmMessages[peer].push({
+          id: p.id,
+          sender: currentUser,
+          text: p.text || "",
+          status: p.status || "sent",
+          is_edited: Boolean(p.is_edited),
+          system: false
+        });
+        renderPMList();
+        if (activeContext.type === "pm" && activeContext.name === peer) renderMessages();
         break;
       }
 
@@ -687,8 +776,11 @@ WEB_HTML = """<!DOCTYPE html>
           pmPeers.add(peer);
           pmMessages[peer] = pmMessages[peer] || [];
           pmMessages[peer].push({
+            id: m.id,
             sender: m.sender,
             text: m.text || m.content || "",
+            status: m.status || "sent",
+            is_edited: Boolean(m.is_edited),
             system: false
           });
         });
@@ -696,6 +788,38 @@ WEB_HTML = """<!DOCTYPE html>
         if (activeContext.type === "pm") renderMessages();
         break;
       }
+
+      case "MSG_EDITED": {
+        const mid = p.id;
+        updateStoredMessage(mid, m => { m.text = p.text; m.is_edited = true; });
+        const el = document.querySelector(`#msg-${mid} .msg-text`);
+        if (el) el.innerText = p.text;
+        const msgEl = document.getElementById(`msg-${mid}`);
+        if (msgEl && !msgEl.querySelector(".edited-tag") && el) {
+          el.insertAdjacentHTML("afterend", `<span class="edited-tag">(edited)</span>`);
+        }
+        break;
+      }
+
+      case "MSG_DELETED": {
+        const mid = p.id;
+        removeStoredMessage(mid);
+        const el = document.getElementById(`msg-${mid}`);
+        if (el) el.remove();
+        break;
+      }
+
+      case "MSG_STATUS_UPDATE":
+        (p.msg_ids || []).forEach(id => {
+          updateStoredMessage(id, m => { m.status = p.status; });
+          const tickEl = document.querySelector(`#msg-${id} .tick`);
+          if (tickEl) tickEl.outerHTML = renderTick(p.status);
+        });
+        break;
+
+      case "ADMIN_DATA_RESP":
+        renderAdminTable(p);
+        break;
 
       case "ONLINE_LIST_RESP":
         renderUserList(usersList, p.online_users || [], "No members");
@@ -729,6 +853,92 @@ WEB_HTML = """<!DOCTYPE html>
     renderMessages();
   }
 
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function renderTick(status) {
+    if (status === "seen")      return `<span class="tick seen" title="Seen">✓✓</span>`;
+    if (status === "delivered") return `<span class="tick delivered" title="Delivered">✓✓</span>`;
+    return `<span class="tick sent" title="Sent">✓</span>`;
+  }
+
+  function updateStoredMessage(id, fn) {
+    [roomMessages, pmMessages].forEach(store => {
+      Object.values(store).forEach(arr => {
+        arr.forEach(m => { if (m.id === id) fn(m); });
+      });
+    });
+  }
+
+  function removeStoredMessage(id) {
+    [roomMessages, pmMessages].forEach(store => {
+      Object.keys(store).forEach(k => {
+        store[k] = store[k].filter(m => m.id !== id);
+      });
+    });
+  }
+
+  function editMessage(id) {
+    const el = document.querySelector(`#msg-${id} .msg-text`);
+    const nextText = prompt("Edit message:", el ? el.innerText : "");
+    if (nextText && nextText.trim()) {
+      sendPacket("EDIT_MSG", { msg_id: id, text: nextText.trim() });
+    }
+  }
+
+  function deleteMessage(id) {
+    if (!confirm("Delete this message?")) return;
+    sendPacket("DELETE_MSG", { msg_id: id });
+  }
+
+  function acknowledgeMessages(msgIds) {
+    const valid = (msgIds || []).filter(Boolean);
+    if (!valid.length) return;
+    sendPacket("MARK_DELIVERED", { msg_ids: valid });
+    if (document.hasFocus()) {
+      sendPacket("MARK_SEEN", { msg_ids: valid });
+    }
+  }
+
+  function openAdminPanel() {
+    document.getElementById("adminModal").style.display = "flex";
+    sendPacket("ADMIN_DATA", {});
+  }
+
+  function renderAdminTable(data) {
+    document.getElementById("adminStats").innerText =
+      `Total Users: ${data.users.length} | Rooms: ${data.rooms.length} | Total Messages: ${data.total_messages}`;
+    const tbody = document.getElementById("adminUsersBody");
+    tbody.innerHTML = data.users.map(u => `
+      <tr>
+        <td>${escapeHtml(u.username)}</td>
+        <td>${u.is_banned ? "Banned" : escapeHtml(u.status)}</td>
+        <td>
+          <select onchange="adminAction('role', '${escapeHtml(u.username)}', this.value)">
+            <option ${u.role === "User" ? "selected" : ""}>User</option>
+            <option ${u.role === "Moderator" ? "selected" : ""}>Moderator</option>
+            <option ${u.role === "Admin" ? "selected" : ""}>Admin</option>
+          </select>
+        </td>
+        <td>
+          ${u.is_banned
+            ? `<button onclick="adminAction('unban', '${escapeHtml(u.username)}')">Unban</button>`
+            : `<button onclick="adminAction('ban', '${escapeHtml(u.username)}')">Ban</button>`}
+        </td>
+      </tr>
+    `).join("");
+  }
+
+  function adminAction(action, target, role = null) {
+    sendPacket("ADMIN_ACTION", { action, target, role });
+  }
+
   function renderMessages() {
     messagesBox.innerHTML = "";
     const list = (activeContext.type === "room" ? roomMessages[activeContext.name] : pmMessages[activeContext.name]) || [];
@@ -747,14 +957,34 @@ WEB_HTML = """<!DOCTYPE html>
         div.className = "msg system";
         div.textContent = m.text;
       } else {
-        div.className = "msg" + (m.sender === currentUser ? " mine" : "");
+        const isMine = m.sender === currentUser;
+        const canDelete = isMine || currentRole === "Admin" || currentRole === "Moderator";
+        div.className = "msg" + (isMine ? " mine" : "");
+        if (m.id) div.id = `msg-${m.id}`;
+
         const meta = document.createElement("div");
         meta.className = "msg-meta";
         meta.textContent = m.sender;
-        const body = document.createElement("div");
-        body.textContent = m.text;
+
+        const bodyWrap = document.createElement("div");
+        const textSpan = document.createElement("span");
+        textSpan.className = "msg-text";
+        textSpan.textContent = m.text;
+        bodyWrap.appendChild(textSpan);
+
+        if (m.is_edited) {
+          bodyWrap.insertAdjacentHTML("beforeend", `<span class="edited-tag">(edited)</span>`);
+        }
+        if (isMine && m.id) {
+          bodyWrap.insertAdjacentHTML("beforeend", renderTick(m.status || "sent"));
+        }
+        if (m.id && (isMine || canDelete)) {
+          const actions = `<span class="msg-actions">${isMine ? `<button onclick="editMessage(${m.id})">Edit</button>` : ""}${canDelete ? `<button onclick="deleteMessage(${m.id})">Delete</button>` : ""}</span>`;
+          bodyWrap.insertAdjacentHTML("beforeend", actions);
+        }
+
         div.appendChild(meta);
-        div.appendChild(body);
+        div.appendChild(bodyWrap);
       }
       messagesBox.appendChild(div);
     });
@@ -928,6 +1158,8 @@ WEB_HTML = """<!DOCTYPE html>
     renderRooms();
     renderPMList();
     renderMessages();
+    const unseen = (pmMessages[username] || []).filter(m => m.id && m.sender !== currentUser && m.status !== "seen").map(m => m.id);
+    acknowledgeMessages(unseen);
   }
 
   function toggleMode() {
@@ -971,14 +1203,7 @@ WEB_HTML = """<!DOCTYPE html>
     if (activeContext.type === "room") {
       sendPacket("MSG", { text }, activeContext.name, null);
     } else {
-      const peer = activeContext.name;
-      if (sendPacket("PM", { text }, null, peer)) {
-        pmPeers.add(peer);
-        pmMessages[peer] = pmMessages[peer] || [];
-        pmMessages[peer].push({ sender: currentUser, text, system: false });
-        renderPMList();
-        renderMessages();
-      }
+      sendPacket("PM", { text }, null, activeContext.name);
     }
     input.value = "";
   };

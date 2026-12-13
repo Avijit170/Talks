@@ -286,8 +286,18 @@ class SocketServer:
             role = "User"
             if success:
                 user_info = self.db_manager.fetch_one(
-                    "SELECT id FROM users WHERE username = ?;", (username,)
+                    "SELECT id, COALESCE(is_banned, 0) AS is_banned FROM users WHERE username = ?;", (username,)
                 )
+                if user_info and user_info["is_banned"]:
+                    resp = Packet(
+                        message_type="LOGIN_RESP",
+                        sender="SERVER",
+                        receiver=username,
+                        room=None,
+                        payload={"success": False, "message": "Your account has been banned by an Admin."}
+                    )
+                    send_framed_packet(client_socket, resp)
+                    return
                 # pyrefly: ignore[unsupported-operation]
                 user_id = user_info["id"]
                 
@@ -473,8 +483,9 @@ class SocketServer:
                 self._send_error(client_socket, f"User '{recipient_username}' does not exist.")
                 return
             recipient_id = recipient["id"]
+            msg_id = None
             try:
-                self.db_manager.execute(
+                msg_id = self.db_manager.execute(
                     "INSERT INTO messages (sender_id, recipient_id, content) VALUES (?, ?, ?);",
                     (user_id, recipient_id, message_text)
                 )
@@ -488,9 +499,17 @@ class SocketServer:
                 sender=logged_in_user,
                 receiver=recipient_username,
                 room=None,
-                payload={"text": message_text},
+                payload={"id": msg_id, "text": message_text, "status": "sent", "is_edited": False},
                 timestamp=time.time()
             )
+            send_framed_packet(client_socket, Packet(
+                message_type="PM_SENT",
+                sender="SERVER",
+                receiver=logged_in_user,
+                room=None,
+                payload={"id": msg_id, "receiver": recipient_username, "text": message_text, "status": "sent", "is_edited": False},
+                timestamp=pm_packet.timestamp
+            ))
             recipient_address, recipient_socket = self._get_online_user_socket(recipient_username)
             if recipient_socket:
                 try:
@@ -1199,10 +1218,11 @@ class SocketServer:
                 self._send_error(client_socket, f"Access Denied: You must join room '{room_name}' before sending messages.")
                 return
             message_text = payload.get("text", "")
+            msg_id = None
             try:
                 room_info = self.db_manager.fetch_one("SELECT id FROM rooms WHERE name = ?;", (room_name,))
                 if room_info:
-                    self.db_manager.execute(
+                    msg_id = self.db_manager.execute(
                         "INSERT INTO messages (sender_id, room_id, content) VALUES (?, ?, ?);",
                         (user_id, room_info["id"], message_text)
                     )
@@ -1216,10 +1236,25 @@ class SocketServer:
                 sender=logged_in_user,
                 receiver=None,
                 room=room_name,
-                payload={"text": message_text},
+                payload={"id": msg_id, "text": message_text, "status": "sent", "is_edited": False},
                 timestamp=time.time()
             )
             self._broadcast_to_room(room_name, broadcast_packet)
+
+        elif mtype == "EDIT_MSG":
+            self._handle_edit_msg(client_socket, logged_in_user, packet)
+
+        elif mtype == "DELETE_MSG":
+            self._handle_delete_msg(client_socket, logged_in_user, packet)
+
+        elif mtype in ("MARK_DELIVERED", "MARK_SEEN"):
+            self._handle_msg_receipt(logged_in_user, packet)
+
+        elif mtype == "ADMIN_DATA":
+            self._handle_admin_data(client_socket, logged_in_user)
+
+        elif mtype == "ADMIN_ACTION":
+            self._handle_admin_action(client_socket, logged_in_user, packet)
 
         else:
             resp = Packet(
@@ -1306,7 +1341,9 @@ class SocketServer:
     def _send_pm_history(self, client_socket, user_id, username):
         try:
             history_rows = self.db_manager.fetch_all("""
-                SELECT messages.content, sender_user.username AS sender, recipient_user.username AS receiver, messages.sent_at 
+                SELECT messages.id, messages.content, COALESCE(messages.status, 'sent') AS status,
+                       COALESCE(messages.is_edited, 0) AS is_edited,
+                       sender_user.username AS sender, recipient_user.username AS receiver, messages.sent_at 
                 FROM messages 
                 JOIN users AS sender_user ON messages.sender_id = sender_user.id 
                 JOIN users AS recipient_user ON messages.recipient_id = recipient_user.id
@@ -1317,9 +1354,12 @@ class SocketServer:
             history_payload = []
             for row in history_rows:
                 history_payload.append({
+                    "id": row["id"],
                     "sender": row["sender"],
                     "receiver": row["receiver"],
                     "text": row["content"],
+                    "status": row["status"],
+                    "is_edited": bool(row["is_edited"]),
                     "sent_at": row["sent_at"]
                 })
             history_packet = Packet(
@@ -1378,7 +1418,9 @@ class SocketServer:
     def _send_room_history(self, client_socket, room_name):
         try:
             history_rows = self.db_manager.fetch_all("""
-                SELECT messages.content, users.username, messages.sent_at 
+                SELECT messages.id, messages.content, COALESCE(messages.status, 'sent') AS status,
+                       COALESCE(messages.is_edited, 0) AS is_edited,
+                       users.username, messages.sent_at 
                 FROM messages 
                 JOIN users ON messages.sender_id = users.id 
                 JOIN rooms ON messages.room_id = rooms.id
@@ -1389,8 +1431,11 @@ class SocketServer:
             history_payload = []
             for row in history_rows:
                 history_payload.append({
+                    "id": row["id"],
                     "username": row["username"],
                     "text": row["content"],
+                    "status": row["status"],
+                    "is_edited": bool(row["is_edited"]),
                     "sent_at": row["sent_at"]
                 })
             history_packet = Packet(
@@ -1416,6 +1461,115 @@ class SocketServer:
                     send_framed_packet(client_socket, packet)
                 except Exception as e:
                     logger.error(f"Failed to send room message to {addr}: {e}")
+
+    def _is_staff(self, username):
+        return self.db_manager.get_user_role(username) in ("Admin", "Moderator")
+
+    def _is_admin(self, username):
+        return self.db_manager.get_user_role(username) == "Admin"
+
+    def _send_to_user(self, username, packet):
+        if not username:
+            return
+        _, sock = self._get_online_user_socket(username)
+        if sock:
+            try:
+                send_framed_packet(sock, packet)
+            except Exception as e:
+                logger.error(f"Failed to send packet to {username}: {e}")
+
+    def _kick_user_by_admin(self, username, reason):
+        addr, sock = self._get_online_user_socket(username)
+        if sock:
+            try:
+                send_framed_packet(sock, Packet(
+                    message_type="ERROR",
+                    sender="SERVER",
+                    receiver=username,
+                    payload={"message": reason}
+                ))
+            except Exception:
+                pass
+        if addr:
+            self._disconnect_client(addr)
+
+    def _handle_edit_msg(self, client_socket, sender, packet):
+        payload = packet.payload or {}
+        try:
+            msg_id = int(payload.get("msg_id", 0))
+        except (TypeError, ValueError):
+            msg_id = 0
+        new_text = (payload.get("text") or "").strip()
+        if not sender or not msg_id or not new_text:
+            return
+        updated = self.db_manager.edit_message(msg_id, sender, new_text)
+        if not updated:
+            self._send_error(client_socket, "Cannot edit this message.")
+            return
+        out = Packet("MSG_EDITED", sender=sender, receiver=updated["receiver"], room=updated["room"], payload=updated)
+        if updated["room"]:
+            self._broadcast_to_room(updated["room"], out)
+        else:
+            self._send_to_user(updated["sender"], out)
+            self._send_to_user(updated["receiver"], out)
+
+    def _handle_delete_msg(self, client_socket, sender, packet):
+        payload = packet.payload or {}
+        try:
+            msg_id = int(payload.get("msg_id", 0))
+        except (TypeError, ValueError):
+            msg_id = 0
+        if not sender or not msg_id:
+            return
+        deleted = self.db_manager.delete_message(msg_id, sender, is_staff=self._is_staff(sender))
+        if not deleted:
+            self._send_error(client_socket, "Permission denied or message not found.")
+            return
+        out = Packet("MSG_DELETED", sender=sender, receiver=deleted["receiver"], room=deleted["room"], payload={"id": msg_id})
+        if deleted["room"]:
+            self._broadcast_to_room(deleted["room"], out)
+        else:
+            self._send_to_user(deleted["sender"], out)
+            self._send_to_user(deleted["receiver"], out)
+
+    def _handle_msg_receipt(self, reader, packet):
+        if not reader:
+            return
+        payload = packet.payload or {}
+        status = "seen" if packet.message_type == "MARK_SEEN" else "delivered"
+        msg_ids = [int(i) for i in payload.get("msg_ids", []) if str(i).isdigit()]
+        updated_rows = self.db_manager.update_message_status(msg_ids, status)
+        by_sender = {}
+        for mid, msg_sender in updated_rows:
+            if msg_sender != reader:
+                by_sender.setdefault(msg_sender, []).append(mid)
+        for msg_sender, ids in by_sender.items():
+            self._send_to_user(
+                msg_sender,
+                Packet("MSG_STATUS_UPDATE", sender=reader, receiver=msg_sender, payload={"msg_ids": ids, "status": status}),
+            )
+
+    def _handle_admin_data(self, client_socket, user):
+        if not user or not self._is_admin(user):
+            self._send_error(client_socket, "Admin access required.")
+            return
+        send_framed_packet(client_socket, Packet("ADMIN_DATA_RESP", sender="SERVER", payload=self.db_manager.get_admin_overview()))
+
+    def _handle_admin_action(self, client_socket, user, packet):
+        if not user or not self._is_admin(user):
+            self._send_error(client_socket, "Admin access required.")
+            return
+        payload = packet.payload or {}
+        action = payload.get("action")
+        target = payload.get("target")
+        if action == "ban":
+            self.db_manager.set_user_ban(target, True)
+            self._kick_user_by_admin(target, "You have been banned by Admin.")
+        elif action == "unban":
+            self.db_manager.set_user_ban(target, False)
+        elif action == "role":
+            self.db_manager.set_user_role(target, payload.get("role", "User"))
+        send_framed_packet(client_socket, Packet("ADMIN_DATA_RESP", sender="SERVER", payload=self.db_manager.get_admin_overview()))
 
     def _send_error(self, client_socket, error_message):
         resp = Packet(
